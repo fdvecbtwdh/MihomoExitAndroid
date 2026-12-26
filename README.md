@@ -16,8 +16,10 @@ fork，在保持上游原有功能不变的前提下新增「出口 IP 选择」
   - 探测目标：E-Hentai（默认）或自定义 URL（URL、封禁/限流关键词、正常页面关键词）
   - 超时 3–30 秒（默认 8）、并发 1–16（默认 8）
   - 扫描 / 取消、进度与结果汇总
-  - 结果表：出口 IP / 出口校验（ipify 实际出口对比）/ 延迟 / 探测结果（可用、被限流、被拦截、超时、不通）/ 固定
-  - 固定状态列表：生效中 / 未生效 / 未校验 + 取消固定 / 全部取消
+  - 结果表：出口 IP / 出口校验（ipify 实际出口对比）/ 延迟 / 探测结果（可用、被限流、被拦截、超时、不通）/ 固定；
+    结果按节点归属显示——切换节点下拉后旧节点的结果与汇总会被隐藏（提示按节点扫描），切回原节点仍可看到其结果
+  - 固定状态列表：生效中 / 未生效 / 未校验 + 取消固定 / 全部取消；服务未运行（冷启动未加载内核）时显示
+    「未校验 · 内核未运行（启动服务/VPN 后校验）」，与「当前没有策略组选中该域名节点」区分
 - 出口池发现：DoH（dns.alidns.com）找权威 NS 的 IP → 直接向 NS 的 53 端口发 UDP DNS 查询收集池 → 不足时 DoH 递归补充。
 - 并行探测：临时把「只改 name/server 的克隆节点 + 本地 mixed 监听端口（proxy=克隆名）」注入当前内核配置，经各端口请求目标站点并
   用 `api.ipify.org` 校验出口 IP；判定顺序 `banned → blocked → ok → failed / timeout`。
@@ -27,6 +29,7 @@ fork，在保持上游原有功能不变的前提下新增「出口 IP 选择」
 - 生效状态：仅当某个策略组当前解析到的节点 `server` 是该固定域名时，才经内核本地 HTTP 监听端口请求 `api.ipify.org` 与固定 IP
   比对（10 秒缓存），否则显示「未校验」。
 - 身份：`applicationId` 改为 `org.mihomoexit.android`（去掉 alpha/meta 的 `.alpha`/`.meta` 后缀）、应用名改为 `MihomoExit`；
+  `clash_meta_for_android` 字符串（首次开启 VPN 的系统授权弹窗 service label、文件提供器/帮助页标题等）全部改为 `MihomoExit`；
   保留 GPL-3.0、原 `LICENSE` / `NOTICE` 与版权声明，并在此注明修改。
 - 构建：默认仍 4 个 ABI；可在不提交的 `local.properties` 里用 `build.abis=x86_64` 等只构建部分 ABI。
 - 新增 Android 构建 CI：`.github/workflows/android-build.yml`（推送后已在 GitHub Actions 实际跑通：单测 + 构建 4 ABI debug APK + 上传 artifact）。
@@ -92,17 +95,18 @@ $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 .\gradlew.bat :service:testAlphaDebugUnitTest
 ```
 
-Kotlin 单测（JVM，39 个用例）覆盖：DNS 报文构造/解析/出口池枚举、响应分类顺序（banned/blocked/ok/failed/timeout）、
-配置与 pin 合并（`mergeExitIpHosts`、pins JSON）、探测计划、默认节点解析、生效状态三态，以及经本地 HTTP 代理的探测/重定向/超时/ipify
-校验（进程内假代理）。详见 docs。
+Kotlin 单测（JVM，42 个用例）覆盖：DNS 报文构造/解析/出口池枚举、响应分类顺序（banned/blocked/ok/failed/timeout）、
+配置与 pin 合并（`mergeExitIpHosts`、pins JSON）、探测计划、默认节点解析、生效状态三态与「内核未运行」区分、结果按节点归属
+（`exitIpJobMatchesNode`），以及经本地 HTTP 代理的探测/重定向/超时/ipify 校验（进程内假代理）。详见 docs。
 
 ### 验证记录（2026-12-27，本机 Windows + AVD test35）
 
-- `.\gradlew.bat :service:testAlphaDebugUnitTest` → `BUILD SUCCESSFUL`，39 tests / 0 failed。
-- `.\gradlew.bat :app:assembleAlphaDebug -x downloadGeoFiles` → `BUILD SUCCESSFUL in 3m 27s`，产出
-  `cmfa-2.11.39-alpha-x86_64-debug.apk`（`applicationId=org.mihomoexit.android`，启动 Activity
-  `org.mihomoexit.android/com.github.kr328.clash.MainActivityAlias`）。本机只编了 x86_64。
-- AVD `test35`（Android 15 x86_64，VPN 关闭）端到端：导入裁剪后的测试订阅（6 KB，真实 alidns 轮询域名节点，未入库）→
+- `.\gradlew.bat :service:testAlphaDebugUnitTest` → `BUILD SUCCESSFUL`，42 tests / 0 failed。
+- `.\gradlew.bat :app:assembleAlphaDebug -x downloadGeoFiles` → `BUILD SUCCESSFUL`，产出
+  `cmfa-2.11.39-alpha-x86_64-debug.apk`（91,618,265 字节，SHA-256 `2D7C5E318E35EB1271706135AD8A28212BF342DD1CDD9DD6C4F5B6995011E4D6`；
+  `applicationId=org.mihomoexit.android`，启动 Activity `org.mihomoexit.android/com.github.kr328.clash.MainActivityAlias`）。
+  本机只编了 x86_64。
+- 本机 AVD `test35`（Android 15 x86_64）端到端：导入裁剪后的测试订阅（6 KB，真实 alidns 轮询域名节点，未入库）→
   Exit IP 页选择默认节点 `🇲🇾马来-A(通用)` → **一次** E-Hentai 扫描：约 3 秒完成，池 7 个 IP，
   `Done: ok 2 · rate-limited 5 · blocked 0 · timeout 0 · failed 0`，7 个 IP 的 ipify 出口校验全部一致（2 个可用 IP：
   `52.198.161.122` 862ms、`172.197.203.152` 1155ms；其余被限流并显示 ban 到期时间）→ 自定义目标
@@ -110,6 +114,12 @@ Kotlin 单测（JVM，39 个用例）覆盖：DNS 报文构造/解析/出口池�
   `files/clash/exit-ip-pins.json` 写入对应域名→IP，固定状态显示 `Active · egress 52.198.161.122 · Used by: 🚀 节点选择`，
   logcat 可见经本地端口 `--> api.ipify.org` 匹配 `🚀 节点选择[🇲🇾马来-A(通用)]` → 取消固定后 pins 清空、状态恢复、
   结果与节点选择保留。
+- 协调者 UAT（Orca / AVD test35，用户视角手动）：Settings → Exit IP 入口/布局正常；Custom URL 扫描在 VPN 关闭与开启下均
+  `Done: ok 7`、出口校验一致；PIN → `Active · egress` 匹配且 pins 正确；force-stop 冷重启后 pin 保留、启动 VPN 后恢复 `Active`；
+  单个 UNPIN、UNPIN ALL、节点下拉切换正常，UNPIN ALL 后 pins 为 `{}`。
+- 第二轮修复验证（UAT 发现的问题）：`clash_meta_for_android` 编译值为 `MihomoExit`（VPN 授权弹窗/服务标签等）；
+  切到 `🇯🇵日本-A(通用)` 后 Done 汇总消失、结果区提示按节点扫描、旧结果与 PIN 按钮隐藏，切回 `🇲🇾马来-A(通用)` 结果恢复；
+  冷启动未起服务时固定项显示 `Unverified · core not running (start service/VPN to verify)`，启动 VPN 后变为 `Active`。
 - 完整命令原文、输出与未验证项见 `docs/exit-ip-picker-android.md`。
 
 ### 已知限制
@@ -117,9 +127,10 @@ Kotlin 单测（JVM，39 个用例）覆盖：DNS 报文构造/解析/出口池�
 - **扫描会短暂重载内核**、现有连接会短暂中断（Android 内核是进程内 `.so`，没有独立临时内核）。
 - **大 profile 的 URL 导入**：本机实测 ≥ ~48 KB 的订阅通过 URL 导入会在内核 `component/http` 读响应体时失败
   （`unexpected EOF`，4–40 KB 成功）；与上游/Go/模拟器环境的根因未确认。可用裁剪到 <40 KB 的 profile 或 `File` 方式（未验证）导入。
-- **固定按节点域名生效**：同一域名的所有节点共享固定；选择其它节点的策略组不触发校验，固定状态显示「未校验」。
+- **固定按节点域名生效**：同一域名的所有节点共享固定；选择其它节点的策略组不触发校验，固定状态显示
+  「未校验 · 当前没有策略组选中该域名节点」；服务未运行冷启动时显示「未校验 · 内核未运行（启动服务/VPN 后校验）」。
 - 通过 `proxy-providers`（远程节点集）引入的节点不在 `proxies` 列表中，无法在出口 IP 页选择扫描（`hosts` 固定对其仍生效）。
-- **未验证**：VPN（TUN）开启下的扫描/固定/校验；取消扫描的 UI 端到端流程；设备上「未校验 / 未生效」状态与 `Unpin all`；
+- **未验证**：取消扫描的 UI 端到端流程；设备上「未生效」固定状态；E-Hentai 目标在 VPN 开启下的扫描（VPN 开启验证的是自定义目标）；
   其他语言与深色主题；真实手机。CI 已用 MetaCubeX Go 1.26 + GOROOT 补丁成功编译 4 个 ABI（arm64-v8a / armeabi-v7a / x86 / x86_64）
   并产出 APK，但 32 位与 arm64 未在设备上运行；本机只运行验证了 x86_64（官方 Go 1.26.12，未套补丁）。
 - **CI 已验证**：推送 `feat/exit-ip-picker` 后 GitHub Actions run `51993087613`（`.github/workflows/android-build.yml`）

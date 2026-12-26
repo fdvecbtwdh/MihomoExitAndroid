@@ -109,7 +109,7 @@ CMFA 的内核是编译进 `libclash.so` 的 Go 进程内隧道（运行在 `:ba
   - `ExitIpProber.kt`：经本地 HTTP 代理探测 URL/ipify、重定向、超时/错误分类；
   - `ExitIpPins.kt`、`ExitIpCoreLoader.kt`：pins 文件读写、共享重载锁与带 pins 的配置加载；
   - `ExitIpManager.kt`：扫描任务、取消、固定/取消固定（快照/恢复 Selector、失败回滚）、生效状态、快照组装；
-- `service/src/test/java/com/github/kr328/clash/service/exitip/`：`ExitIpDnsTest.kt`（16）、`ExitIpPureTest.kt`（15）、
+- `service/src/test/java/com/github/kr328/clash/service/exitip/`：`ExitIpDnsTest.kt`（16）、`ExitIpPureTest.kt`（18）、
   `ExitIpProberTest.kt`（8，进程内假 HTTP 代理端到端测探测/分类/重定向/超时/ipify 校验）；
 - `design/src/main/java/.../design/ExitIpDesign.kt`、`design/src/main/res/layout/{design_exit_ip,item_exit_ip_result,item_exit_ip_pin}.xml`；
 - `app/src/main/java/.../ExitIpActivity.kt`；
@@ -129,6 +129,23 @@ CMFA 的内核是编译进 `libclash.so` 的 Go 进程内隧道（运行在 `:ba
 - `app/build.gradle.kts`、`design/build.gradle.kts`、`service/build.gradle.kts`：serialization 依赖、JUnit 测试依赖；
 - `design/src/main/res/values-vi/strings.xml`：应用名同步为 `MihomoExit`；
 - `README.md` 重写（上游原文另存 `README.upstream.md`）。
+
+第二轮（协调者 UAT 后）修改：
+
+- **品牌泄漏**：`service` 与 `design` 各语言 `strings.xml` 里的 `clash_meta_for_android` 全部改为 `MihomoExit`
+  （service 7 个、design 8 个 strings 文件）。该 string 用于 `ClashService`/`TunService` 的 `android:label`（即首次开启 VPN 时
+  系统授权弹窗里的应用名）、`FilesProvider` 根标题、`Picker` 虚拟根名称和 `HelpDesign` 标题，改后这些用户可见位置都显示 `MihomoExit`；
+- **结果与当前节点不同步**：`ExitIpDesign` 在节点下拉切换时立即重新渲染结果与汇总（之前只在收到新 snapshot 时渲染，切节点后
+  旧结果会一直留在页面上）；新增纯函数 `exitIpJobMatchesNode(job, selectedNode)`，只有 `job.node == 当前选中节点` 时才显示
+  该次扫描的 Done 汇总、结果行与 PIN 按钮，否则清空并把结果区提示改为「结果按节点区分。请扫描当前选中的节点。」；切回原节点时
+  若 job 仍属于该节点会重新显示其结果。固定的目标域名始终是 job 自己的 `job.host`，不会 pin 错域名（本次沿用这一行为）；
+- **服务未运行时固定状态文案**：`ExitIpSnapshot` 增加 `kernelLoaded`，由 `isExitIpKernelLoaded(profileGroupNames, runtimeGroupNames)`
+  判定（要求 profile 里定义的组至少有一个出现在运行内核中——空配置默认内核也自带 `GLOBAL` 组，不能只看「有没有组」）；
+  UI 用 `exitIpPinDisplay(active, kernelLoaded)` 区分三态：`Active` / `Inactive` / `Unverified`（内核已加载但无策略组解析到
+  该域名）/ `UnverifiedKernelStopped`（冷启动、服务未运行，组选中状态未知），后者显示
+  「未校验 · 内核未运行（启动服务/VPN 后校验）」；
+- 新增单测 `scanResultsBelongToTheScannedNodeOnly`、`pinDisplayDistinguishesStoppedKernelFromUnusedDomain`、
+  `kernelLoadedRequiresProfileGroupsNotJustDefaultGlobal`（共 3 个，单测总数 42）。
 
 ## 构建与运行（Android）
 
@@ -224,7 +241,7 @@ Android SDK `platforms;android-35` / `build-tools;35.0.0` / `ndk;29.0.14206865` 
 
 | 检查 | 命令 | 退出码 | 关键输出 |
 | --- | --- | --- | --- |
-| Kotlin 单测 | `.\gradlew.bat --console=plain :service:testAlphaDebugUnitTest` | 0 | `BUILD SUCCESSFUL`；39 个用例全部通过（`ExitIpDnsTest` 16、`ExitIpPureTest` 15、`ExitIpProberTest` 8），0 failed / 0 skipped |
+| Kotlin 单测 | `.\gradlew.bat --console=plain :service:testAlphaDebugUnitTest` | 0 | `BUILD SUCCESSFUL`；42 个用例全部通过（`ExitIpDnsTest` 16、`ExitIpPureTest` 18、`ExitIpProberTest` 8），0 failed / 0 skipped |
 | 构建 debug APK | `.\gradlew.bat --console=plain :app:assembleAlphaDebug -x downloadGeoFiles` | 0 | `BUILD SUCCESSFUL in 3m 27s`；`151 actionable tasks`；`externalGolangBuildAlphaDebugX8664`（mihomo Go 内核）、`configureCMakeDebug[x86_64]`、`buildCMakeDebug[x86_64]`、`packageAlphaDebug` 全部成功 |
 | 安装 APK | `adb -s emulator-5554 install -r app\build\outputs\apk\alpha\debug\cmfa-2.11.39-alpha-x86_64-debug.apk` | 0 | `Success`；`pm list packages` 出现 `package:org.mihomoexit.android`；默认启动 Activity `org.mihomoexit.android/com.github.kr328.clash.MainActivityAlias` |
 | 应用标题 | 启动后 uiautomator dump | — | 主界面标题 `MihomoExit`；Settings 页出现 `Exit IP` 入口；Exit IP 页各控件渲染正常 |
@@ -236,10 +253,40 @@ Android SDK `platforms;android-35` / `build-tools;35.0.0` / `ndk;29.0.14206865` 
 | 连接配置保留 | 读取现有 Clash Party profile 的 `hosts` 条目 | — | 裁剪 profile 自带 `hosts: {dns.alidns.com, doh.pub}`；固定/取消固定后节点加载与探测正常（合并逻辑单测覆盖保留原有条目） |
 | GitHub Actions CI | 推送 `feat/exit-ip-picker`（commit `3176300c`）自动触发 `.github/workflows/android-build.yml`，run `51993087613` | — | **success**（2026-12-26T19:05:46Z，约 11 分钟）：Checkout+子模块、JDK 21、Gradle、Go 1.26（MetaCubeX 构建 + GOROOT 补丁）、CA、Android SDK 组件（platform-35 / build-tools 35.0.0 / ndk 29.0.14206865 / cmake 3.22.1）、`./gradlew --no-daemon :service:testAlphaDebugUnitTest`、`./gradlew --no-daemon :app:assembleAlphaDebug`、上传 `mihomoexit-android-debug` artifact 全部成功；CI 未设置 `build.abis`，因此顺带验证了 4 个 ABI 的 Go/CMake 编译（arm64-v8a、armeabi-v7a、x86、x86_64） |
 
-未在设备上验证（见已知限制）：取消扫描按钮的端到端流程（实现里 `cancelRequested` 在 DNS 收集、端口等待、并发探测各阶段都会检查，
-扫描收尾在 `NonCancellable` finally 里恢复原配置并释放锁，但设备上扫描仅 ~1–3 秒，自动化没有稳定命中「扫描中」窗口去点取消）；
-VPN 开启（TUN）状态下的扫描/固定；「未校验」「未生效」两种固定状态在设备上的展示；`Unpin all`；其它语言/深色主题截图；
-真实手机与 arm64 设备。
+### 协调者 UAT（Orca / AVD test35，用户视角手动）与第二轮修复验证
+
+协调者按真实用户操作在 AVD `test35` 上手动复验并整体通过：
+
+- Settings → Exit IP 入口、页面布局正常；
+- Custom URL 扫描（`https://api.ipify.org?format=json`）在 **VPN 关闭** 与 **VPN 开启** 两种状态下均 `Done: ok 7`、7 个出口校验一致；
+- PIN 后固定状态 `Active · egress <IP>` 且 pins 文件正确；force-stop 冷重启后 pin 保留，随后启动 VPN 恢复 `Active`；
+- 单个 UNPIN、UNPIN ALL、节点下拉切换均正常；UNPIN ALL 后 `exit-ip-pins.json` 为 `{"pins":{}}`；
+- 发现两点需修：① 首次开启 VPN 的系统授权弹窗仍显示 `Clash Meta for Android`（service label 用了 `clash_meta_for_android`）；
+  ② 切换节点下拉后 Results 仍显示上一个节点的结果（点旧结果的 PIN 实际 pin 的仍是旧域名，但界面误导），
+  以及冷启动未起 VPN 时固定项显示 `Unverified · no selector uses this domain now` 易误解。以上均已在第二轮修复（见「改动清单」）。
+
+第二轮修复后的验证（2026-12-27，最终 APK）：
+
+- 单测 + 构建：`.\gradlew.bat --console=plain :service:testAlphaDebugUnitTest :app:assembleAlphaDebug -x downloadGeoFiles` → 退出码 0，
+  `BUILD SUCCESSFUL`；42 个单测全部通过；APK `app/build/outputs/apk/alpha/debug/cmfa-2.11.39-alpha-x86_64-debug.apk`，
+  91,618,265 字节，SHA-256 `2D7C5E318E35EB1271706135AD8A28212BF342DD1CDD9DD6C4F5B6995011E4D6`。
+- 品牌：`aapt2 dump resources <apk>` 中 `string/clash_meta_for_android`（default 与 zh）= `MihomoExit`；`service` manifest 的
+  ClashService/TunService label 仍引用该 string，因此 VPN 授权弹窗/服务标签显示 `MihomoExit`；`FilesProvider`/`Picker`/`HelpDesign`
+  读取同一 string，一并生效（已在代码中确认引用同一资源）。
+- 节点切换（设备实测，自定义目标 `api.ipify.org?format=json` 扫描 `Done: ok 7` 后）：
+  - 下拉切到 `🇯🇵日本-A(通用)`：Node/Domain 更新为 `jp.539bb8de-...demo-chat-airport.com`，Done 汇总消失，结果区显示
+    `Results are per node. Scan the selected node to see its exit IPs.`，旧 IP 行与 PIN 按钮全部不再出现；
+  - 切回 `🇲🇾马来-A(通用)`：Done `ok 7` 与 7 行结果（含 PIN 按钮）重新出现。
+  - 说明：修复前 `ExitIpDesign` 仅在收到新 snapshot 时重绘，切节点只更新了 hint/按钮，故旧结果一直留在页面上；现切换回调里
+    直接用 `exitIpJobMatchesNode(job, selectedNode)` 重绘汇总与结果。
+- 服务未运行时的固定状态（设备实测）：固定 `48.198.72.225` 后 force-stop 再启动（未起 VPN/服务）→ 固定项显示
+  `Unverified · core not running (start service/VPN to verify)`；随后点主界面卡片启动 VPN → 同一固定项变为
+  `Active · egress 48.198.72.225 · Used by: 🚀 节点选择`；取消固定后 pins 为 `{"pins":{}}`，停止 VPN 后主界面回到 `Stopped`。
+  收尾：force-stop、`adb shell sync`、`adb emu kill`（保留 AVD 数据：profile Active、config.yaml 6189 字节、pins 空）。
+- 未在设备上验证（见已知限制）：取消扫描按钮的端到端流程（实现里 `cancelRequested` 在 DNS 收集、端口等待、并发探测各阶段都会检查，
+  扫描收尾在 `NonCancellable` finally 里恢复原配置并释放锁，但设备上扫描仅 ~1–3 秒，自动化没有稳定命中「扫描中」窗口去点取消）；
+  E-Hentai 目标在 VPN 开启下的扫描（E-Hentai 仅 VPN 关闭下做过 1 次；VPN 开启下验证的是自定义目标）；
+  「未生效」状态在设备上的展示；其它语言/深色主题截图；真实手机、arm64 与 32 位运行。
 
 代码审查后的修复（已重新跑单测 39/39 通过并重建 APK，且在模拟器上重新验证了自定义目标扫描 → 固定 → 生效 → 取消固定）：
 
@@ -261,7 +308,9 @@ VPN 开启（TUN）状态下的扫描/固定；「未校验」「未生效」两
   当前配置并 `hub.ApplyConfig`，会短暂中断现有连接（与改「覆写」设置等同），结束后恢复到带 pins 的原配置并恢复 Selector。
   页面顶部已给出提示。扫描期间配置重载（如订阅更新/改覆写）会排队等扫描结束；扫描期间点「固定/取消固定」会被拒绝并提示。
 - **`hosts` 按节点域名生效**：固定一个域名后，所有使用该域名的节点都会解析到固定 IP；若订阅里多个节点共用同一域名，固定同时对它们生效。
-  由于每个节点的域名通常互不相同，固定只对用到该域名的那个节点所在的策略组生效；选择其它节点时固定状态显示「未校验」。
+  由于每个节点的域名通常互不相同，固定只对用到该域名的那个节点所在的策略组生效；选择其它节点时固定状态显示
+  「未校验 · 当前没有策略组选中该域名节点」；服务未运行（冷启动后还没加载内核配置）时显示
+  「未校验 · 内核未运行（启动服务/VPN 后校验）」——此时并不是没有策略组选它，而是内核还没加载、无从得知策略组选中项。
 - **只扫描 profile 里 inline 的 `proxies`**：通过 `proxy-providers`（远程节点集）引入的节点不在 `proxies` 列表里，但若策略组选中的是
   这类节点且其 `server` 为域名，`hosts` 合并仍会生效（只是无法在出口 IP 页选中扫描它）。
 - **大 profile 的 URL 导入问题（本次实测发现，未修复）**：在 AVD test35（Android 15 x86_64，Go 1.26.12 官方版内核）上，
@@ -274,8 +323,10 @@ VPN 开启（TUN）状态下的扫描/固定；「未校验」「未生效」两
   GitHub Actions CI（MetaCubeX Go 1.26 + 两个 GOROOT 补丁）成功编译了 4 个 ABI（arm64-v8a、armeabi-v7a、x86、x86_64）的 Go 内核
   与 C bridge 并产出 APK，但 32 位与 arm64 均未在真机/模拟器上运行验证，`armeabi-v7a`/`x86` 运行时风险（尤其缺补丁的本地
   官方 Go 构建）仍存在。
-- **VPN 开启场景未做设备验证**：代码对 `VpnService` 场景做了处理（底层网络绑定/`protect`；复用 `TunModule` 的本地 HTTP 监听端口），
-  但本次 E2E 只在 VPN 关闭（未启动 `TunService`）状态下完成；开启 VPN 后的扫描/固定/校验需后续补测。
+- **VPN 开启场景**：协调者 UAT 已实测 VPN 开启下自定义目标扫描 `ok 7`、PIN 后 `Active · egress` 匹配、force-stop 冷重启后
+  pin 保留且启动 VPN 后恢复 `Active`、UNPIN/UNPIN ALL 正常；本机自动化 E2E 的 E-Hentai 扫描与第二轮修复验证主要在 VPN 关闭下完成。
+  VPN 开启下 E-Hentai 目标的扫描未单独复验（扫描/探测代码路径相同，差别只在 DNS 池发现的底层网络绑定/`protect` 与本地监听地址）。
+- **本轮未在设备验证的项**：取消扫描的 UI 端到端流程；`未生效` 固定状态的展示；其它语言/深色主题；真实手机、arm64 与 32 位运行。
 - **扫描 / 取消的时序**：取消扫描时 `cancelScan` 最多等 3.5 秒让正在进行的探测返回并恢复配置；若探测卡在超时上限，恢复会稍晚完成。
 - 探测与固定只影响出口 IP 选择，不改变上游的订阅、策略组、规则、TUN、覆写等行为；页面仅新增在 Settings 下一级。
 - 发布日期/版本号等仍沿用上游 `2.11.39 (211039)`，alpha 变体 `versionName` 带 `.Alpha`。
@@ -283,7 +334,7 @@ VPN 开启（TUN）状态下的扫描/固定；「未校验」「未生效」两
 ## 收尾 / UAT 交接信息（2026-12-27）
 
 - 可安装 APK：`D:\Code\MihomoExitAndroid\app\build\outputs\apk\alpha\debug\cmfa-2.11.39-alpha-x86_64-debug.apk`
-  （x86_64，debug 签名，91,618,265 字节，SHA-256 `79432C06ED5059CF6959AED56154140973FC18398156F71A3C8BAC8BA41E4D40`；
+  （x86_64，debug 签名，91,618,265 字节，SHA-256 `2D7C5E318E35EB1271706135AD8A28212BF342DD1CDD9DD6C4F5B6995011E4D6`；
   构建命令 `.\gradlew.bat :app:assembleAlphaDebug -x downloadGeoFiles`，退出码 0）。
   同目录还有内容相同的 `cmfa-2.11.39-alpha-universal-debug.apk`（单 ABI 时 universal 与分 ABI 相同）。
 - 构建命令：见上「构建与运行」；`applicationId = org.mihomoexit.android`，默认启动 Activity
@@ -295,8 +346,8 @@ VPN 开启（TUN）状态下的扫描/固定；「未校验」「未生效」两
 - 模拟器：AVD `test35`（Android 15，x86_64，未改动/未删除）。E2E 时以
   `emulator -avd test35 -no-window -no-audio -no-snapshot-save -gpu swiftshader_indirect -memory 2048` 启动，未使用 `adb reverse`
   （模拟器经 `10.0.2.2` 访问主机回环上的临时 HTTP 服务 18080）；收尾时已 `adb emu kill` 正常关机（数据分区保留）。
-  当前 AVD 内的状态：已安装最终版 APK（`org.mihomoexit.android`），`mihomoexit-e2e` 订阅已导入并处于 Active，
-  `files/clash/exit-ip-pins.json` 为空（`{"pins":{}}`），无残留进程；冷启动后已核对 `config.yaml`（6189 字节）与 Active
-  状态仍在。临时 HTTP 服务与模拟器进程均已停止。
+  当前 AVD 内的状态：已安装**第二轮修复后的最新 APK**（`org.mihomoexit.android`，SHA-256 `2D7C5E31…11E4D6`），
+  `mihomoexit-e2e` 订阅已导入并处于 Active，`files/clash/exit-ip-pins.json` 为空（`{"pins":{}}`），VPN 已停（服务 Stopped），
+  无残留进程；`config.yaml` 6189 字节完好；临时 HTTP 服务与模拟器进程均已停止。
 - 注意：不同启动方式下 `BaseActivity` 的 insets 会让页面整体上下偏移约 70px（Save 按钮约在 y=212 或 y=142），UAT 请按实际
   界面位置点击，不要依赖固定坐标。

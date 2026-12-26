@@ -109,6 +109,10 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
         val nodes = collectExitIpNodes(meta?.proxies ?: emptyList())
         val baseGroups = collectExitIpGroups(meta?.groups ?: emptyList(), nodes)
         val runtimeStates = if (meta != null) groupStates() else emptyMap()
+        val kernelLoaded = isExitIpKernelLoaded(
+            (meta?.groups ?: emptyList()).map { it.name }.filter { it.isNotEmpty() },
+            runtimeStates.keys,
+        )
         val db = active?.let { dbSelections(it.first) } ?: emptyMap()
         val groups = baseGroups.map { group ->
             group.copy(now = runtimeStates[group.name]?.now ?: db[group.name] ?: "")
@@ -122,6 +126,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
             nodes = nodes,
             groups = groups,
             defaultNode = defaultNode,
+            kernelLoaded = kernelLoaded,
         )
     }
 

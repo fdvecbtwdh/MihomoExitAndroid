@@ -115,6 +115,8 @@ data class ExitIpSnapshot(
     val nodes: List<ExitIpNodeView> = emptyList(),
     val groups: List<ExitIpGroupView> = emptyList(),
     val defaultNode: String = "",
+    /** true when a config is loaded in the in-process core (proxy groups / selections are known). */
+    val kernelLoaded: Boolean = false,
 )
 
 @Serializable

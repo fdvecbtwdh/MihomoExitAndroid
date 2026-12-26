@@ -95,7 +95,7 @@
     <string name="update_time">更新时间</string>
     <string name="package_name">应用包名称</string>
     <string name="install_time">安装时间</string>
-    <string name="clash_meta_for_android">Clash Meta for Android</string>
+    <string name="clash_meta_for_android">MihomoExit</string>
     <string name="feedback">反馈</string>
     <string name="github_issues">Github Issues</string>
     <string name="tips_properties"><![CDATA[仅接受 <strong>Clash 配置文件</strong>(包含<strong>代理</strong>/<strong>规则</strong>)]]></string>
@@ -327,6 +327,8 @@
     <string name="exit_ip_pin_inactive">未生效 · 实际出口 %1$s</string>
     <string name="exit_ip_pin_inactive_failed">未生效 · 校验失败</string>
     <string name="exit_ip_pin_unverified">未校验 · 当前没有策略组选中该域名节点</string>
+    <string name="exit_ip_pin_unverified_stopped">未校验 · 内核未运行（启动服务/VPN 后校验）</string>
+    <string name="exit_ip_results_other_node">结果按节点区分。请扫描当前选中的节点。</string>
     <string name="exit_ip_pin_used_by">使用中：%1$s</string>
     <string name="exit_ip_request_failed">操作失败</string>
     <string name="exit_ip_invalid_url">自定义探测目标需要填写有效的 http(s) URL</string>

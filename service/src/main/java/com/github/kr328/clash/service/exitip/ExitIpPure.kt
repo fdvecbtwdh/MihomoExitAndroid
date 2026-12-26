@@ -241,6 +241,40 @@ fun evaluatePinActive(usedBy: List<String>, egressIp: String, pinIp: String): Bo
     return egressIp.isNotEmpty() && egressIp == pinIp
 }
 
+enum class ExitIpPinDisplayState {
+    Active,
+    Inactive,
+    /** Kernel has a config loaded but no group currently resolves to the pinned node domain. */
+    Unverified,
+    /** Kernel has no config loaded (service stopped / cold start), so group selections are unknown. */
+    UnverifiedKernelStopped,
+}
+
+fun exitIpPinDisplay(active: Boolean?, kernelLoaded: Boolean): ExitIpPinDisplayState = when (active) {
+    true -> ExitIpPinDisplayState.Active
+    false -> ExitIpPinDisplayState.Inactive
+    null -> if (kernelLoaded) ExitIpPinDisplayState.Unverified else ExitIpPinDisplayState.UnverifiedKernelStopped
+}
+
+/**
+ * Scan results and progress belong to the node that was scanned. When the user selects another
+ * node in the picker, the stale results must not be shown (nor pinned) as if they were the selected
+ * node's results.
+ */
+fun exitIpJobMatchesNode(job: ExitIpJob, selectedNode: String): Boolean =
+    job.node.isNotEmpty() && job.node == selectedNode
+
+/**
+ * Whether the running core actually has the profile config loaded. The default (empty) core
+ * config still exposes a built-in GLOBAL group, so simply checking "any group exists" is not
+ * enough; when the profile defines groups, at least one of them must be present in the runtime.
+ */
+fun isExitIpKernelLoaded(profileGroupNames: Collection<String>, runtimeGroupNames: Set<String>): Boolean {
+    if (runtimeGroupNames.isEmpty()) return false
+    if (profileGroupNames.isEmpty()) return true
+    return profileGroupNames.any { it in runtimeGroupNames }
+}
+
 fun mergeExitIpHosts(existing: Map<String, JsonElement>, pins: Map<String, String>): Map<String, JsonElement> {
     val validPins = LinkedHashMap<String, String>()
     for ((host, ip) in pins) {

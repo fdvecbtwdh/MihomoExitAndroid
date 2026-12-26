@@ -342,4 +342,53 @@ class ExitIpPureTest {
         assertEquals(0, summary.failed)
         assertEquals(JsonObject(emptyMap()), ExitIpConfigMeta().hosts)
     }
+
+    @Test
+    fun scanResultsBelongToTheScannedNodeOnly() {
+        val doneJob = ExitIpJob(
+            state = "done",
+            node = "🇲🇾马来-A(通用)",
+            host = "hkv6c.example-airport.com",
+            pool = listOf("52.198.161.122"),
+        )
+        // Same node selected: results/summary are shown.
+        assertTrue(exitIpJobMatchesNode(doneJob, "🇲🇾马来-A(通用)"))
+        // Switching the node dropdown hides the stale results of the previously scanned node.
+        assertFalse(exitIpJobMatchesNode(doneJob, "🇯🇵日本-A(通用)"))
+        // Idle/never-scanned job never matches (even an empty selection).
+        val idle = ExitIpJob()
+        assertFalse(exitIpJobMatchesNode(idle, ""))
+        assertFalse(exitIpJobMatchesNode(idle, "🇲🇾马来-A(通用)"))
+        // A running job is still tied to the node it was started for.
+        val running = doneJob.copy(state = "running", pool = emptyList(), results = emptyMap(), total = 0, done = 0)
+        assertTrue(exitIpJobMatchesNode(running, "🇲🇾马来-A(通用)"))
+        assertFalse(exitIpJobMatchesNode(running, "🇯🇵日本-A(通用)"))
+    }
+
+    @Test
+    fun pinDisplayDistinguishesStoppedKernelFromUnusedDomain() {
+        // Used domain: active / inactive regardless of kernelLoaded.
+        assertEquals(ExitIpPinDisplayState.Active, exitIpPinDisplay(true, kernelLoaded = true))
+        assertEquals(ExitIpPinDisplayState.Inactive, exitIpPinDisplay(false, kernelLoaded = true))
+        // Kernel loaded but no selector resolves to the pinned domain -> plain unverified.
+        assertEquals(ExitIpPinDisplayState.Unverified, exitIpPinDisplay(null, kernelLoaded = true))
+        // Cold start with service stopped: group selections are unknown, not "unused".
+        assertEquals(
+            ExitIpPinDisplayState.UnverifiedKernelStopped,
+            exitIpPinDisplay(null, kernelLoaded = false)
+        )
+    }
+
+    @Test
+    fun kernelLoadedRequiresProfileGroupsNotJustDefaultGlobal() {
+        val profileGroups = listOf("🚀 节点选择", "♻️ 自动选择")
+        // Freshly initialised core only has the built-in GLOBAL group -> profile is not loaded.
+        assertFalse(isExitIpKernelLoaded(profileGroups, setOf("GLOBAL")))
+        assertTrue(isExitIpKernelLoaded(profileGroups, setOf("GLOBAL", "🚀 节点选择", "♻️ 自动选择")))
+        assertTrue(isExitIpKernelLoaded(profileGroups, setOf("🚀 节点选择")))
+        assertFalse(isExitIpKernelLoaded(profileGroups, emptySet()))
+        // Profile without groups: fall back to "any group present".
+        assertFalse(isExitIpKernelLoaded(emptyList(), emptySet()))
+        assertTrue(isExitIpKernelLoaded(emptyList(), setOf("GLOBAL")))
+    }
 }

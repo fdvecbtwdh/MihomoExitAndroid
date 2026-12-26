@@ -19,12 +19,15 @@ import com.github.kr328.clash.service.exitip.EXIT_IP_MAX_TIMEOUT_S
 import com.github.kr328.clash.service.exitip.EXIT_IP_MAX_WORKERS
 import com.github.kr328.clash.service.exitip.EXIT_IP_MIN_TIMEOUT_S
 import com.github.kr328.clash.service.exitip.ExitIpNodeView
+import com.github.kr328.clash.service.exitip.ExitIpPinDisplayState
 import com.github.kr328.clash.service.exitip.ExitIpPinView
 import com.github.kr328.clash.service.exitip.ExitIpProbeState
 import com.github.kr328.clash.service.exitip.ExitIpResult
 import com.github.kr328.clash.service.exitip.ExitIpSnapshot
 import com.github.kr328.clash.service.exitip.ExitIpTargetInput
+import com.github.kr328.clash.service.exitip.exitIpJobMatchesNode
 import com.github.kr328.clash.service.exitip.exitIpJson
+import com.github.kr328.clash.service.exitip.exitIpPinDisplay
 import com.github.kr328.clash.service.exitip.isValidHttpUrl
 import com.github.kr328.clash.service.exitip.summarizeExitIpJob
 import com.google.android.material.button.MaterialButton
@@ -94,6 +97,10 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
                 selectedNode = nodes.getOrNull(position)?.name ?: ""
                 updateNodeHint()
                 updateButtons()
+                // Results/summary are per scanned node: refresh them immediately on node switch
+                // so the previous node's results are not shown for the newly selected node.
+                renderJob()
+                renderResults()
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) {
@@ -203,9 +210,13 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
     private fun renderJob() {
         val job = snapshot.job
         val scanning = job.state == "running"
+        val matches = exitIpJobMatchesNode(job, selectedNode)
         binding.jobStatus.text = when {
             scanning && job.total == 0 -> context.getString(R.string.exit_ip_scanning_pool)
             scanning -> context.getString(R.string.exit_ip_scanning, job.done, job.total)
+            // The last scan belongs to another node: hide its summary so switching nodes never
+            // looks like the stale results/summary describe the newly selected node.
+            !matches -> ""
             job.state == "error" -> context.getString(R.string.exit_ip_scan_error, job.error)
             job.state == "done" && job.cancelled -> {
                 val s = summarizeExitIpJob(job)
@@ -231,8 +242,19 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
     private fun renderResults() {
         val job = snapshot.job
         val scanning = job.state == "running"
-        binding.resultsEmpty.isVisible = job.pool.isEmpty()
+        val matches = exitIpJobMatchesNode(job, selectedNode)
         binding.resultsContainer.removeAllViews()
+        if (!matches) {
+            // Results are per scanned node: hide stale rows (and their PIN buttons) after the
+            // node dropdown changes, until the selected node is scanned.
+            binding.resultsEmpty.isVisible = true
+            binding.resultsEmpty.setText(
+                if (job.pool.isNotEmpty()) R.string.exit_ip_results_other_node else R.string.exit_ip_no_results
+            )
+            return
+        }
+        binding.resultsEmpty.isVisible = job.pool.isEmpty()
+        binding.resultsEmpty.setText(R.string.exit_ip_no_results)
         val pinned = snapshot.pins.map { it.host to it.ip }.toSet()
 
         for (ip in job.pool) {
@@ -277,14 +299,16 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
     }
 
     private fun pinStatusText(pin: ExitIpPinView): String {
-        val status = when (pin.active) {
-            null -> context.getString(R.string.exit_ip_pin_unverified)
-            true -> context.getString(R.string.exit_ip_pin_active, pin.egressIp)
-            false -> if (pin.egressIp.isNotEmpty()) {
+        val status = when (exitIpPinDisplay(pin.active, snapshot.kernelLoaded)) {
+            ExitIpPinDisplayState.Active -> context.getString(R.string.exit_ip_pin_active, pin.egressIp)
+            ExitIpPinDisplayState.Inactive -> if (pin.egressIp.isNotEmpty()) {
                 context.getString(R.string.exit_ip_pin_inactive, pin.egressIp)
             } else {
                 context.getString(R.string.exit_ip_pin_inactive_failed)
             }
+            ExitIpPinDisplayState.Unverified -> context.getString(R.string.exit_ip_pin_unverified)
+            ExitIpPinDisplayState.UnverifiedKernelStopped ->
+                context.getString(R.string.exit_ip_pin_unverified_stopped)
         }
         val usedBy = if (pin.usedBy.isNotEmpty()) {
             context.getString(R.string.exit_ip_pin_used_by, pin.usedBy.joinToString(", "))
