@@ -101,6 +101,7 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
     }
 
     override fun onDestroy() {
+        TunModule.releaseVpn(self)
         TunModule.requestStop()
 
         StatusProvider.serviceRunning = false

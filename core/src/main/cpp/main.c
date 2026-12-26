@@ -224,6 +224,70 @@ Java_com_github_kr328_clash_core_bridge_Bridge_nativeLoad(JNIEnv *env, jobject t
     load(_completable, _path);
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeConfigMeta(JNIEnv *env, jobject thiz,
+                                                               jstring path) {
+    TRACE_METHOD();
+
+    if (path == NULL)
+        return NULL;
+
+    scoped_string _path = get_string(path);
+    scoped_string response = configMeta(_path);
+
+    if (response == NULL)
+        return NULL;
+
+    return new_string(response);
+}
+
+JNIEXPORT void JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeLoadWithExtras(JNIEnv *env, jobject thiz,
+                                                                    jobject completable,
+                                                                    jstring path,
+                                                                    jstring extras) {
+    TRACE_METHOD();
+
+    jobject _completable = new_global(completable);
+    scoped_string _path = get_string(path);
+    scoped_string _extras = extras == NULL ? NULL : get_string(extras);
+
+    loadWithExtras(_completable, _path, _extras == NULL ? "" : _extras);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeQuerySelectorStates(JNIEnv *env, jobject thiz) {
+    TRACE_METHOD();
+
+    scoped_string response = queryGroupStates();
+
+    if (response == NULL)
+        return NULL;
+
+    return new_string(response);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeStartHttpEphemeral(JNIEnv *env, jobject thiz,
+                                                                        jstring listen_at) {
+    TRACE_METHOD();
+
+    scoped_string _listen_at = get_string(listen_at);
+    scoped_string listened = startHttpEphemeral(_listen_at);
+
+    if (listened == NULL)
+        return NULL;
+
+    return new_string(listened);
+}
+
+JNIEXPORT void JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeStopHttpEphemeral(JNIEnv *env, jobject thiz) {
+    TRACE_METHOD();
+
+    stopHttpEphemeral();
+}
+
 JNIEXPORT void JNICALL
 Java_com_github_kr328_clash_core_bridge_Bridge_nativeFetchAndValid(JNIEnv *env, jobject thiz,
                                                                     jobject callback,

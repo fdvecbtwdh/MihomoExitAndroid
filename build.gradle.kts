@@ -42,12 +42,25 @@ subprojects {
         return localProperties.getProperty(key)
     }
 
+    val allAbis = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+
+    // MihomoExit: optional local.properties key `build.abis` (comma separated) to build only a
+    // subset of ABIs locally, e.g. `build.abis=x86_64` for the emulator. Defaults to all four.
+    fun queryBuildAbis(): List<String> {
+        val configured = (queryConfigProperty("build.abis") as? String)
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it in allAbis }
+            ?: emptyList()
+        return configured.ifEmpty { allAbis }
+    }
+
     extensions.configure<BaseExtension> {
         buildFeatures.buildConfig = true
         defaultConfig {
             if (isApp) {
                 val customApplicationId = queryConfigProperty("custom.application.id") as? String?
-                applicationId = customApplicationId.takeIf { it?.isNotBlank() == true } ?: "com.github.metacubex.clash"
+                applicationId = customApplicationId.takeIf { it?.isNotBlank() == true } ?: "org.mihomoexit.android"
             }
 
             project.name.let { name ->
@@ -65,12 +78,12 @@ subprojects {
             resValue("integer", "release_code", "$versionCode")
 
             ndk {
-                abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+                abiFilters += queryBuildAbis()
             }
 
             externalNativeBuild {
                 cmake {
-                    abiFilters("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+                    abiFilters(*queryBuildAbis().toTypedArray())
                 }
             }
 
@@ -111,9 +124,8 @@ subprojects {
                 resValue("string", "launch_name", "@string/launch_name_alpha")
                 resValue("string", "application_name", "@string/application_name_alpha")
 
-                if (isApp && !removeSuffix) {
-                    applicationIdSuffix = ".alpha"
-                }
+                // MihomoExit: no applicationIdSuffix, the package id stays org.mihomoexit.android
+                // for every flavor so it can coexist with CMFA / Clash Meta.
             }
 
             create("meta") {
@@ -128,9 +140,7 @@ subprojects {
                 resValue("string", "launch_name", "@string/launch_name_meta")
                 resValue("string", "application_name", "@string/application_name_meta")
 
-                if (isApp && !removeSuffix) {
-                    applicationIdSuffix = ".meta"
-                }
+                // MihomoExit: see alpha flavor above (no applicationIdSuffix).
             }
         }
 
@@ -188,7 +198,7 @@ subprojects {
                     isEnable = true
                     isUniversalApk = true
                     reset()
-                    include("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+                    include(*queryBuildAbis().toTypedArray())
                 }
             }
         }

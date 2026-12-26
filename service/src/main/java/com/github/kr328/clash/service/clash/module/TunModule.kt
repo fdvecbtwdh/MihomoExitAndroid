@@ -24,6 +24,10 @@ class TunModule(private val vpn: VpnService) : Module<Unit>(vpn) {
     private val connectivity = service.getSystemService<ConnectivityManager>()!!
     private val close = Channel<Unit>(Channel.CONFLATED)
 
+    init {
+        activeVpn = vpn
+    }
+
     private fun queryUid(
         protocol: Int,
         source: InetSocketAddress,
@@ -72,6 +76,25 @@ class TunModule(private val vpn: VpnService) : Module<Unit>(vpn) {
 
     companion object {
         private val random = SecureRandom()
+
+        @Volatile
+        private var activeVpn: VpnService? = null
+
+        fun protectSocket(socket: java.net.Socket): Boolean = try {
+            activeVpn?.protect(socket) ?: false
+        } catch (e: Exception) {
+            false
+        }
+
+        fun protectSocket(socket: java.net.DatagramSocket): Boolean = try {
+            activeVpn?.protect(socket) ?: false
+        } catch (e: Exception) {
+            false
+        }
+
+        fun releaseVpn(vpn: VpnService) {
+            if (activeVpn === vpn) activeVpn = null
+        }
 
         fun requestStop() {
             Clash.stopHttp()

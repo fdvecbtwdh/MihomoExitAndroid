@@ -23,4 +23,11 @@ interface IClashManager {
     fun clearOverride(slot: Clash.OverrideSlot)
 
     fun setLogObserver(observer: ILogObserver?)
+
+    // Exit IP picker (MihomoExit fork). Requests/results are JSON (see service.exitip.ExitIpModels).
+    suspend fun exitIpSnapshot(): String
+    suspend fun exitIpScan(request: String): String
+    suspend fun exitIpCancelScan(): String
+    suspend fun exitIpPin(request: String): String
+    suspend fun exitIpUnpin(request: String): String
 }

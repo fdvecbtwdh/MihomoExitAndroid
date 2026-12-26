@@ -8,6 +8,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonPrimitive
@@ -169,6 +170,42 @@ object Clash {
         return CompletableDeferred<Unit>().apply {
             Bridge.nativeLoad(this, path.absolutePath)
         }
+    }
+
+    fun configMeta(path: File): String? {
+        return Bridge.nativeConfigMeta(path.absolutePath)
+    }
+
+    fun loadWithExtras(path: File, extrasJson: String): CompletableDeferred<Unit> {
+        return CompletableDeferred<Unit>().apply {
+            Bridge.nativeLoadWithExtras(this, path.absolutePath, extrasJson)
+        }
+    }
+
+    @kotlinx.serialization.Serializable
+    data class GroupState(
+        val now: String = "",
+        val selectable: Boolean = false,
+    )
+
+    /** Current selected proxy per proxy group (empty when no config is loaded). */
+    fun queryGroupStates(): Map<String, GroupState> {
+        val json = Bridge.nativeQuerySelectorStates() ?: return emptyMap()
+        return try {
+            GroupStateJson.decodeFromString<Map<String, GroupState>>(json)
+        } catch (e: Exception) {
+            emptyMap()
+        }
+    }
+
+    private val GroupStateJson = Json { ignoreUnknownKeys = true }
+
+    fun startHttpEphemeral(listenAt: String): String? {
+        return Bridge.nativeStartHttpEphemeral(listenAt)
+    }
+
+    fun stopHttpEphemeral() {
+        Bridge.nativeStopHttpEphemeral()
     }
 
     fun queryProviders(): List<Provider> {

@@ -23,3 +23,18 @@ func startHttp(listenAt C.c_string) *C.char {
 func stopHttp() {
 	proxy.Stop()
 }
+
+//export startHttpEphemeral
+func startHttpEphemeral(listenAt C.c_string) *C.char {
+	listen, err := proxy.StartEphemeral(C.GoString(listenAt))
+	if err != nil {
+		return nil
+	}
+
+	return C.CString(listen)
+}
+
+//export stopHttpEphemeral
+func stopHttpEphemeral() {
+	proxy.StopEphemeral()
+}

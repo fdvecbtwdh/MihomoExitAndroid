@@ -131,6 +131,35 @@ func QueryProxyGroup(name string, sortMode SortMode, uiSubtitlePattern *regexp2.
 	}
 }
 
+// GroupState is the reported state of one proxy group in the running tunnel.
+type GroupState struct {
+	Now        string `json:"now"`
+	Selectable bool   `json:"selectable"`
+}
+
+// QueryGroupStates returns the currently selected proxy of every proxy group in
+// the running tunnel (empty map when no config has been loaded). Only Selector
+// groups are marked selectable (can be changed through PatchSelector).
+func QueryGroupStates() map[string]GroupState {
+	result := make(map[string]GroupState)
+
+	for name, p := range tunnel.Proxies() {
+		if p == nil {
+			continue
+		}
+		g, ok := p.Adapter().(outboundgroup.ProxyGroup)
+		if !ok {
+			continue
+		}
+		result[name] = GroupState{
+			Now:        g.Now(),
+			Selectable: p.Type() == C.Selector,
+		}
+	}
+
+	return result
+}
+
 func PatchSelector(selector, name string) bool {
 	p := tunnel.Proxies()[selector]
 

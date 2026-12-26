@@ -49,6 +49,27 @@ func load(completable unsafe.Pointer, path C.c_string) {
 	}(C.GoString(path))
 }
 
+//export configMeta
+func configMeta(path C.c_string) *C.char {
+	result, err := config.ExitIpConfigMeta(C.GoString(path))
+	if err != nil {
+		return nil
+	}
+
+	return C.CString(result)
+}
+
+//export loadWithExtras
+func loadWithExtras(completable unsafe.Pointer, path C.c_string, extras C.c_string) {
+	go func(path string, extras string) {
+		C.complete(completable, marshalString(config.LoadWithExtras(path, extras)))
+
+		C.release_object(completable)
+
+		runtime.GC()
+	}(C.GoString(path), C.GoString(extras))
+}
+
 //export readOverride
 func readOverride(slot C.int) *C.char {
 	return C.CString(config.ReadOverride(config.OverrideSlot(slot)))

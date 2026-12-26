@@ -36,6 +36,15 @@ object Bridge {
     )
 
     external fun nativeLoad(completable: CompletableDeferred<Unit>, path: String)
+    external fun nativeConfigMeta(path: String): String?
+    external fun nativeLoadWithExtras(
+        completable: CompletableDeferred<Unit>,
+        path: String,
+        extras: String
+    )
+    external fun nativeQuerySelectorStates(): String
+    external fun nativeStartHttpEphemeral(listenAt: String): String?
+    external fun nativeStopHttpEphemeral()
     external fun nativeQueryProviders(): String
     external fun nativeUpdateProvider(
         completable: CompletableDeferred<Unit>,

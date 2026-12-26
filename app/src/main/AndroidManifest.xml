@@ -187,6 +187,11 @@
             android:configChanges="uiMode"
             android:exported="false"
             android:label="@string/files" />
+        <activity
+            android:name=".ExitIpActivity"
+            android:configChanges="uiMode"
+            android:exported="false"
+            android:label="@string/exit_ip_title" />
 
         <service
             android:name=".LogcatService"

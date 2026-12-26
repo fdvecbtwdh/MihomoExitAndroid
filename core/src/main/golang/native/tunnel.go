@@ -79,6 +79,11 @@ func healthCheckAll() {
 	tunnel.HealthCheckAll()
 }
 
+//export queryGroupStates
+func queryGroupStates() *C.char {
+	return marshalJson(tunnel.QueryGroupStates())
+}
+
 //export patchSelector
 func patchSelector(selector, name C.c_string) C.int {
 	s := C.GoString(selector)

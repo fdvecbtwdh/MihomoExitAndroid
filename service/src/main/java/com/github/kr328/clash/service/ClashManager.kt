@@ -6,6 +6,7 @@ import com.github.kr328.clash.core.Clash
 import com.github.kr328.clash.core.model.*
 import com.github.kr328.clash.service.data.Selection
 import com.github.kr328.clash.service.data.SelectionDao
+import com.github.kr328.clash.service.exitip.ExitIpManager
 import com.github.kr328.clash.service.remote.IClashManager
 import com.github.kr328.clash.service.remote.ILogObserver
 import com.github.kr328.clash.service.store.ServiceStore
@@ -17,6 +18,7 @@ class ClashManager(private val context: Context) : IClashManager,
     CoroutineScope by CoroutineScope(Dispatchers.IO) {
     private val store = ServiceStore(context)
     private var logReceiver: ReceiveChannel<LogMessage>? = null
+    private val exitIp: ExitIpManager by lazy { ExitIpManager(context, this) }
 
     override fun queryTunnelState(): TunnelState {
         return Clash.queryTunnelState()
@@ -74,6 +76,26 @@ class ClashManager(private val context: Context) : IClashManager,
 
     override suspend fun updateProvider(type: Provider.Type, name: String) {
         return Clash.updateProvider(type, name).await()
+    }
+
+    override suspend fun exitIpSnapshot(): String {
+        return exitIp.snapshot()
+    }
+
+    override suspend fun exitIpScan(request: String): String {
+        return exitIp.scan(request)
+    }
+
+    override suspend fun exitIpCancelScan(): String {
+        return exitIp.cancelScan()
+    }
+
+    override suspend fun exitIpPin(request: String): String {
+        return exitIp.pin(request)
+    }
+
+    override suspend fun exitIpUnpin(request: String): String {
+        return exitIp.unpin(request)
     }
 
     override fun setLogObserver(observer: ILogObserver?) {

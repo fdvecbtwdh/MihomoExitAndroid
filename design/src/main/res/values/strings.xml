@@ -1,8 +1,8 @@
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="PluralsCandidate">
-    <string name="launch_name_meta">Clash Meta</string>
-    <string name="launch_name_alpha">Clash Meta Alpha</string>
-    <string name="application_name_meta">Clash Meta for Android</string>
-    <string name="application_name_alpha">Clash Meta for Android Alpha</string>
+    <string name="launch_name_meta">MihomoExit</string>
+    <string name="launch_name_alpha">MihomoExit</string>
+    <string name="application_name_meta">MihomoExit</string>
+    <string name="application_name_alpha">MihomoExit</string>
 
     <string name="stopped">Stopped</string>
     <string name="tap_to_start">Tap to start</string>
@@ -373,4 +373,52 @@
     <string name="shortcut_start_long">Start Clash service</string>
     <string name="shortcut_stop_short">Stop Clash</string>
     <string name="shortcut_stop_long">Stop Clash service</string>
+
+    <!-- Exit IP picker (MihomoExit fork) -->
+    <string name="exit_ip_title">Exit IP</string>
+    <string name="exit_ip_reload_notice">Scanning briefly reloads the core configuration; existing connections drop for a moment.</string>
+    <string name="exit_ip_node">Node</string>
+    <string name="exit_ip_node_hint_domain">Domain %1$s · the exit IP pool is discovered when scanning</string>
+    <string name="exit_ip_node_hint_ip">This node server is an IP address (%1$s); it has no exit IP pool</string>
+    <string name="exit_ip_node_item_ip">%1$s (IP, no pool)</string>
+    <string name="exit_ip_target">Probe target</string>
+    <string name="exit_ip_target_ehentai">E-Hentai (default)</string>
+    <string name="exit_ip_target_custom">Custom URL</string>
+    <string name="exit_ip_custom_url">URL</string>
+    <string name="exit_ip_custom_banned">Banned / rate-limit keywords (comma separated)</string>
+    <string name="exit_ip_custom_ok">Normal page keywords (comma separated)</string>
+    <string name="exit_ip_timeout">Timeout (s, 3-30)</string>
+    <string name="exit_ip_workers">Concurrency (1-16)</string>
+    <string name="exit_ip_scan">Scan exit IPs</string>
+    <string name="exit_ip_cancel">Cancel</string>
+    <string name="exit_ip_scanning_pool">Discovering exit IP pool…</string>
+    <string name="exit_ip_scanning">Scanning %1$d/%2$d…</string>
+    <string name="exit_ip_done">Done: ok %1$d · rate-limited %2$d · blocked %3$d · timeout %4$d · failed %5$d</string>
+    <string name="exit_ip_cancelled">Cancelled: ok %1$d · rate-limited %2$d · blocked %3$d · timeout %4$d · failed %5$d</string>
+    <string name="exit_ip_scan_error">Scan failed: %1$s</string>
+    <string name="exit_ip_results">Results</string>
+    <string name="exit_ip_no_results">No results yet. Choose a node and tap Scan exit IPs.</string>
+    <string name="exit_ip_egress_ok">✓ egress IP matches</string>
+    <string name="exit_ip_egress_mismatch">✗ actual egress %1$s</string>
+    <string name="exit_ip_egress_failed">✗ egress check failed</string>
+    <string name="exit_ip_state_pending">pending</string>
+    <string name="exit_ip_state_ok">OK</string>
+    <string name="exit_ip_state_banned">rate-limited</string>
+    <string name="exit_ip_state_blocked">blocked</string>
+    <string name="exit_ip_state_timeout">timeout</string>
+    <string name="exit_ip_state_failed">unreachable</string>
+    <string name="exit_ip_delay_ms">%1$d ms</string>
+    <string name="exit_ip_pin">Pin</string>
+    <string name="exit_ip_pinned">Pinned</string>
+    <string name="exit_ip_pins">Pinned exit IPs</string>
+    <string name="exit_ip_no_pins">No exit IP pinned yet.</string>
+    <string name="exit_ip_unpin">Unpin</string>
+    <string name="exit_ip_unpin_all">Unpin all</string>
+    <string name="exit_ip_pin_active">Active · egress %1$s</string>
+    <string name="exit_ip_pin_inactive">Not active · egress %1$s</string>
+    <string name="exit_ip_pin_inactive_failed">Not active · egress check failed</string>
+    <string name="exit_ip_pin_unverified">Unverified · no selector uses this domain now</string>
+    <string name="exit_ip_pin_used_by">Used by: %1$s</string>
+    <string name="exit_ip_request_failed">Operation failed</string>
+    <string name="exit_ip_invalid_url">Please enter a valid http(s) URL for the custom target</string>
 </resources>
