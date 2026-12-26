@@ -113,7 +113,7 @@ CMFA 的内核是编译进 `libclash.so` 的 Go 进程内隧道（运行在 `:ba
   `ExitIpProberTest.kt`（8，进程内假 HTTP 代理端到端测探测/分类/重定向/超时/ipify 校验）；
 - `design/src/main/java/.../design/ExitIpDesign.kt`、`design/src/main/res/layout/{design_exit_ip,item_exit_ip_result,item_exit_ip_pin}.xml`；
 - `app/src/main/java/.../ExitIpActivity.kt`；
-- `docs/exit-ip-picker-android.md`、`README.upstream.md`（上游 README 原文）、`.github/workflows/android-build.yml`（未验证，见下）。
+- `docs/exit-ip-picker-android.md`、`README.upstream.md`（上游 README 原文）、`.github/workflows/android-build.yml`（已在 GitHub Actions 跑通，见「验证记录」）。
 
 修改：
 
@@ -234,6 +234,7 @@ Android SDK `platforms;android-35` / `build-tools;35.0.0` / `ndk;29.0.14206865` 
 | 固定 | 结果表第 1 行列 `52.198.161.122` 点 `PIN` | — | `files/clash/exit-ip-pins.json` 写入 `{"pins":{"hkv6c....demo-chat-airport.com":"52.198.161.122"}}`；该行按钮变为 `PINNED`；固定状态显示 `52.198.161.122` 与 `Active · egress 52.198.161.122 · Used by: 🚀 节点选择`；logcat：`[TCP] 127.0.0.1:39590 --> api.ipify.org:443 match Match using 🚀 节点选择[🇲🇾马来-A(通用)]`（重载后 Selector 已恢复，出口经内核本地端口校验等于固定 IP） |
 | 取消固定 | 固定项点 `UNPIN` | — | `exit-ip-pins.json` 变为 `{"pins":{}}`；页面显示 `No exit IP pinned yet.`；结果表仍在、PIN 按钮恢复可点、当前节点仍为 `🇲🇾马来-A(通用)` |
 | 连接配置保留 | 读取现有 Clash Party profile 的 `hosts` 条目 | — | 裁剪 profile 自带 `hosts: {dns.alidns.com, doh.pub}`；固定/取消固定后节点加载与探测正常（合并逻辑单测覆盖保留原有条目） |
+| GitHub Actions CI | 推送 `feat/exit-ip-picker`（commit `3176300c`）自动触发 `.github/workflows/android-build.yml`，run `51993087613` | — | **success**（2026-12-26T19:05:46Z，约 11 分钟）：Checkout+子模块、JDK 21、Gradle、Go 1.26（MetaCubeX 构建 + GOROOT 补丁）、CA、Android SDK 组件（platform-35 / build-tools 35.0.0 / ndk 29.0.14206865 / cmake 3.22.1）、`./gradlew --no-daemon :service:testAlphaDebugUnitTest`、`./gradlew --no-daemon :app:assembleAlphaDebug`、上传 `mihomoexit-android-debug` artifact 全部成功；CI 未设置 `build.abis`，因此顺带验证了 4 个 ABI 的 Go/CMake 编译（arm64-v8a、armeabi-v7a、x86、x86_64） |
 
 未在设备上验证（见已知限制）：取消扫描按钮的端到端流程（实现里 `cancelRequested` 在 DNS 收集、端口等待、并发探测各阶段都会检查，
 扫描收尾在 `NonCancellable` finally 里恢复原配置并释放锁，但设备上扫描仅 ~1–3 秒，自动化没有稳定命中「扫描中」窗口去点取消）；
@@ -269,9 +270,10 @@ VPN 开启（TUN）状态下的扫描/固定；「未校验」「未生效」两
   `inner` 管道 + `sing` `LowMemory` 拷贝路径）读响应体阶段，与本次新增代码无关，但影响真实订阅（通常几十 KB）的 URL 导入/更新。
   未确认是 mihomo Alpha 当前版本、官方 Go 1.26 构建（未套 MetaCubeX GOROOT 补丁）还是模拟器环境导致。本次 E2E 改用裁剪到 6 KB 的
   订阅副本完成；`File` 方式导入不受影响（未在设备上验证）。
-- **32 位 ABI 未验证**：本机只构建/测试了 `x86_64`；官方 Go 1.26.12 未套 MetaCubeX GOROOT 的两个补丁
-  （`disable_pidfd_on_android`、`remove_64bits_syscall_on_32bit_linux`），`armeabi-v7a` / `x86` 的构建与运行未验证，
-  理论上 32 位可能受第二个补丁缺失影响；`arm64-v8a` 未在本机构建/真机验证（CI 默认构建 4 ABI）。
+- **32 位 ABI / 真实设备运行未验证**：本机只构建/运行测试了 `x86_64`（官方 Go 1.26.12，未套 MetaCubeX GOROOT 的两个补丁）；
+  GitHub Actions CI（MetaCubeX Go 1.26 + 两个 GOROOT 补丁）成功编译了 4 个 ABI（arm64-v8a、armeabi-v7a、x86、x86_64）的 Go 内核
+  与 C bridge 并产出 APK，但 32 位与 arm64 均未在真机/模拟器上运行验证，`armeabi-v7a`/`x86` 运行时风险（尤其缺补丁的本地
+  官方 Go 构建）仍存在。
 - **VPN 开启场景未做设备验证**：代码对 `VpnService` 场景做了处理（底层网络绑定/`protect`；复用 `TunModule` 的本地 HTTP 监听端口），
   但本次 E2E 只在 VPN 关闭（未启动 `TunService`）状态下完成；开启 VPN 后的扫描/固定/校验需后续补测。
 - **扫描 / 取消的时序**：取消扫描时 `cancelScan` 最多等 3.5 秒让正在进行的探测返回并恢复配置；若探测卡在超时上限，恢复会稍晚完成。

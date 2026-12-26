@@ -29,7 +29,7 @@ fork，在保持上游原有功能不变的前提下新增「出口 IP 选择」
 - 身份：`applicationId` 改为 `org.mihomoexit.android`（去掉 alpha/meta 的 `.alpha`/`.meta` 后缀）、应用名改为 `MihomoExit`；
   保留 GPL-3.0、原 `LICENSE` / `NOTICE` 与版权声明，并在此注明修改。
 - 构建：默认仍 4 个 ABI；可在不提交的 `local.properties` 里用 `build.abis=x86_64` 等只构建部分 ABI。
-- 新增 Android 构建 CI：`.github/workflows/android-build.yml`（见下，未在本机验证 Actions 运行）。
+- 新增 Android 构建 CI：`.github/workflows/android-build.yml`（推送后已在 GitHub Actions 实际跑通：单测 + 构建 4 ABI debug APK + 上传 artifact）。
 
 ### 使用
 
@@ -120,8 +120,10 @@ Kotlin 单测（JVM，39 个用例）覆盖：DNS 报文构造/解析/出口池�
 - **固定按节点域名生效**：同一域名的所有节点共享固定；选择其它节点的策略组不触发校验，固定状态显示「未校验」。
 - 通过 `proxy-providers`（远程节点集）引入的节点不在 `proxies` 列表中，无法在出口 IP 页选择扫描（`hosts` 固定对其仍生效）。
 - **未验证**：VPN（TUN）开启下的扫描/固定/校验；取消扫描的 UI 端到端流程；设备上「未校验 / 未生效」状态与 `Unpin all`；
-  32 位 ABI（`armeabi-v7a`、`x86`）构建与运行（本机只构建 x86_64，且使用官方 Go 1.26.12，未套 CI 的 MetaCubeX GOROOT 补丁）；
-  `arm64-v8a` 真机；其他语言与深色主题；本地新增的 GitHub Actions 工作流未实际运行过。
+  其他语言与深色主题；真实手机。CI 已用 MetaCubeX Go 1.26 + GOROOT 补丁成功编译 4 个 ABI（arm64-v8a / armeabi-v7a / x86 / x86_64）
+  并产出 APK，但 32 位与 arm64 未在设备上运行；本机只运行验证了 x86_64（官方 Go 1.26.12，未套补丁）。
+- **CI 已验证**：推送 `feat/exit-ip-picker` 后 GitHub Actions run `51993087613`（`.github/workflows/android-build.yml`）
+  `success`（2026-12-26T19:05:46Z，约 11 分钟）：Kotlin 单测 + `app:assembleAlphaDebug`（4 ABI）+ artifact 上传全部成功。
 - 内核 Alpha 分支与上游 CMFA 保持同版本基线（v2.11.39 / mihomo `Alpha` 子模块当前提交）；本 fork 的改动尽量收敛在
   `service/.../exitip/`、`design/ExitIp*`、`ExitIpActivity`、`core` 桥接层和 `ConfigurationModule` 一处加载调用，便于后续同步上游。
 
