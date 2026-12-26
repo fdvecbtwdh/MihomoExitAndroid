@@ -133,8 +133,9 @@ Kotlin 单测（JVM，42 个用例）覆盖：DNS 报文构造/解析/出口池�
 - **未验证**：取消扫描的 UI 端到端流程；设备上「未生效」固定状态；E-Hentai 目标在 VPN 开启下的扫描（VPN 开启验证的是自定义目标）；
   其他语言与深色主题；真实手机。CI 已用 MetaCubeX Go 1.26 + GOROOT 补丁成功编译 4 个 ABI（arm64-v8a / armeabi-v7a / x86 / x86_64）
   并产出 APK，但 32 位与 arm64 未在设备上运行；本机只运行验证了 x86_64（官方 Go 1.26.12，未套补丁）。
-- **CI 已验证**：推送 `feat/exit-ip-picker` 后 GitHub Actions run `51993087613`（`.github/workflows/android-build.yml`）
-  `success`（2026-12-26T19:05:46Z，约 11 分钟）：Kotlin 单测 + `app:assembleAlphaDebug`（4 ABI）+ artifact 上传全部成功。
+- **CI 已验证**：推送 `feat/exit-ip-picker` 后 GitHub Actions 多次运行 `.github/workflows/android-build.yml` 均 `success`
+  （首轮 `51993087613`；UAT 修复提交 `2ff0f742` 的 run `51997107240`，2026-12-26T19:38:50Z）：Kotlin 单测（42 个）+
+  `app:assembleAlphaDebug`（4 ABI）+ artifact 上传全部成功。
 - 内核 Alpha 分支与上游 CMFA 保持同版本基线（v2.11.39 / mihomo `Alpha` 子模块当前提交）；本 fork 的改动尽量收敛在
   `service/.../exitip/`、`design/ExitIp*`、`ExitIpActivity`、`core` 桥接层和 `ConfigurationModule` 一处加载调用，便于后续同步上游。
 

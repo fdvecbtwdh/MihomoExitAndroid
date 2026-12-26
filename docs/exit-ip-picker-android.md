@@ -251,7 +251,7 @@ Android SDK `platforms;android-35` / `build-tools;35.0.0` / `ndk;29.0.14206865` 
 | 固定 | 结果表第 1 行列 `52.198.161.122` 点 `PIN` | — | `files/clash/exit-ip-pins.json` 写入 `{"pins":{"hkv6c....demo-chat-airport.com":"52.198.161.122"}}`；该行按钮变为 `PINNED`；固定状态显示 `52.198.161.122` 与 `Active · egress 52.198.161.122 · Used by: 🚀 节点选择`；logcat：`[TCP] 127.0.0.1:39590 --> api.ipify.org:443 match Match using 🚀 节点选择[🇲🇾马来-A(通用)]`（重载后 Selector 已恢复，出口经内核本地端口校验等于固定 IP） |
 | 取消固定 | 固定项点 `UNPIN` | — | `exit-ip-pins.json` 变为 `{"pins":{}}`；页面显示 `No exit IP pinned yet.`；结果表仍在、PIN 按钮恢复可点、当前节点仍为 `🇲🇾马来-A(通用)` |
 | 连接配置保留 | 读取现有 Clash Party profile 的 `hosts` 条目 | — | 裁剪 profile 自带 `hosts: {dns.alidns.com, doh.pub}`；固定/取消固定后节点加载与探测正常（合并逻辑单测覆盖保留原有条目） |
-| GitHub Actions CI | 推送 `feat/exit-ip-picker`（commit `3176300c`）自动触发 `.github/workflows/android-build.yml`，run `51993087613` | — | **success**（2026-12-26T19:05:46Z，约 11 分钟）：Checkout+子模块、JDK 21、Gradle、Go 1.26（MetaCubeX 构建 + GOROOT 补丁）、CA、Android SDK 组件（platform-35 / build-tools 35.0.0 / ndk 29.0.14206865 / cmake 3.22.1）、`./gradlew --no-daemon :service:testAlphaDebugUnitTest`、`./gradlew --no-daemon :app:assembleAlphaDebug`、上传 `mihomoexit-android-debug` artifact 全部成功；CI 未设置 `build.abis`，因此顺带验证了 4 个 ABI 的 Go/CMake 编译（arm64-v8a、armeabi-v7a、x86、x86_64） |
+| GitHub Actions CI | 推送 `feat/exit-ip-picker` 自动触发 `.github/workflows/android-build.yml`：首轮 `3176300c` run `51993087613`、`81c21899` run `51994730529`、UAT 修复 `2ff0f742` run `51997107240` | — | 三次均 **success**（最近一次 `51997107240`：2026-12-26T19:38:50Z，42 个 Kotlin 单测、`app:assembleAlphaDebug` 构建、上传 `mihomoexit-android-debug` artifact 全部成功）：Checkout+子模块、JDK 21、Gradle、Go 1.26（MetaCubeX 构建 + GOROOT 补丁）、CA、Android SDK 组件（platform-35 / build-tools 35.0.0 / ndk 29.0.14206865 / cmake 3.22.1）、`./gradlew --no-daemon :service:testAlphaDebugUnitTest`、`./gradlew --no-daemon :app:assembleAlphaDebug`、上传 artifact；CI 未设置 `build.abis`，因此顺带验证了 4 个 ABI 的 Go/CMake 编译（arm64-v8a、armeabi-v7a、x86、x86_64） |
 
 ### 协调者 UAT（Orca / AVD test35，用户视角手动）与第二轮修复验证
 
@@ -265,7 +265,7 @@ Android SDK `platforms;android-35` / `build-tools;35.0.0` / `ndk;29.0.14206865` 
   ② 切换节点下拉后 Results 仍显示上一个节点的结果（点旧结果的 PIN 实际 pin 的仍是旧域名，但界面误导），
   以及冷启动未起 VPN 时固定项显示 `Unverified · no selector uses this domain now` 易误解。以上均已在第二轮修复（见「改动清单」）。
 
-第二轮修复后的验证（2026-12-27，最终 APK）：
+第二轮修复后的验证（2026-12-27，最终 APK；提交 `2ff0f742`，CI run `51997107240` success）：
 
 - 单测 + 构建：`.\gradlew.bat --console=plain :service:testAlphaDebugUnitTest :app:assembleAlphaDebug -x downloadGeoFiles` → 退出码 0，
   `BUILD SUCCESSFUL`；42 个单测全部通过；APK `app/build/outputs/apk/alpha/debug/cmfa-2.11.39-alpha-x86_64-debug.apk`，
