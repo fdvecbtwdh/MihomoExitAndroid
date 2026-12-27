@@ -131,11 +131,12 @@ $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 .\gradlew.bat :service:testAlphaDebugUnitTest :app:testAlphaDebugUnitTest
 ```
 
-Kotlin 单测（JVM，共 51 个用例）：`service` 42 个——DNS 报文构造/解析/出口池枚举、响应分类顺序（banned/blocked/ok/failed/timeout）、
+Kotlin 单测（JVM，共 52 个用例）：`service` 42 个——DNS 报文构造/解析/出口池枚举、响应分类顺序（banned/blocked/ok/failed/timeout）、
 配置与 pin 合并（`mergeExitIpHosts`、pins JSON）、探测计划、默认节点解析、生效状态三态与「内核未运行」区分、结果按节点归属
-（`exitIpJobMatchesNode`），以及经本地 HTTP 代理的探测/重定向/超时/ipify 校验（进程内假代理）；`app` 9 个（`UpdateLogicTest`）——
+（`exitIpJobMatchesNode`），以及经本地 HTTP 代理的探测/重定向/超时/ipify 校验（进程内假代理）；`app` 10 个（`UpdateLogicTest`）——
 `latest-android.json` 解析与非法输入拒绝（versionCode、sha256、apk 文件名、apkUrl 协议、size/minSdk 等）、按 versionCode
-比较、APK URL 兜底推断、SHA-256、下载文件大小/摘要校验、检查与下载/校验/安装/取消状态机。详见 docs。
+比较、APK URL 兜底推断、SHA-256、下载文件大小/摘要校验、检查与下载/校验/安装/取消状态机、重新检查时已校验 APK 的复用条件。
+详见 docs。
 
 ### 验证记录（2026-12-27，本机 Windows + AVD test35）
 
@@ -168,8 +169,19 @@ Kotlin 单测（JVM，共 51 个用例）：`service` 42 个——DNS 报文构�
   仍保留 `48.198.72.124` 且启动 VPN 后恢复 `Active · egress 48.198.72.124`，更新页显示 `You are on the latest version`；
   期间发现并修复启动自动检查在主线程做网络请求的 bug（`bbc4b074`）。CI 推送发布 Release：`android-v2.11.39-build.5`
   （Publish 步骤因 `--json … isLatest` 字段不存在报错，release 本身已发布）→ 修复后 `android-v2.11.39-build.6`
-  （`versionCode 211045`，3 资产齐全、非 prerelease、`Latest`，`releases/latest/download/latest-android.json` 的 `sha256` 与
-  `.apk.sha256`/资产 digest 一致）。E2E 未用 e-hentai 目标（自定义 `https://api.ipify.org?format=json`，`Done: ok 8`）。
+  （`versionCode 211045`）→ `android-v2.11.39-build.7`（211046）→ 第四轮审查修复后 `android-v2.11.39-build.8`（`versionCode 211047`，
+  APK 150,576,404 字节、`sha256 d21399a7…92e40a`，3 资产齐全、非 prerelease、`Latest`，`releases/latest/download/latest-android.json`
+  的 `sha256` 与 `.apk.sha256`/资产 digest 一致，旧 release 保留、tag 不冲突）。E2E 未用 e-hentai 目标（自定义
+  `https://api.ipify.org?format=json`，`Done: ok 8`）。
+- 独立审查后的第四轮修复（`977910c0`）：PR 构建不再需要签名 secrets（回退 debug 签名，只有 push 发布 fork 签名 Release）；
+  安装前额外校验 APK 包名与 `versionCode`（`archive.packageName == 应用包名`、`versionCode == manifest.versionCode`）；下载加
+  硬上限（300 MB）与「超过 manifest 声明大小立即中止」、`Content-Length` 与声明不符直接失败；安装流程加互斥防止重复拉起系统
+  安装器；重新检查时若 manifest 未变且本地文件仍匹配则复用已校验 APK；启动自动检查只在检查完成后写节流时间戳，启动时清理
+  残留 `.part`。单测 52 个通过；AVD 上再做一轮 E2E：已装的 build.2（211041）→ 启动自动检查弹 `Update available:
+  2.11.39-build.3.Alpha.debug` → 更新页 → `DOWNLOAD & INSTALL`（权限已授予，直接）系统 `Do you want to update this app?` →
+  `UPDATE` → `App installed.` → `versionCode=211042`、profile 仍 Active、pin 保留、`files/updates` 在 `UpToDate` 后清空、
+  启动 VPN 后 `Active · egress 48.198.72.124`。期间 `Download failed: unexpected end of stream` 已定位为本地测试服务
+  `sendall` 后立刻关闭连接经模拟器 SLIRP 的竞态（`toybox nc` 直下完整、服务加 3 秒关闭延迟后一次成功），非应用逻辑问题。
 - 完整命令原文、输出与未验证项见 `docs/exit-ip-picker-android.md`。
 
 ### 已知限制
@@ -188,14 +200,17 @@ Kotlin 单测（JVM，共 51 个用例）：`service` 42 个——DNS 报文构�
   `app:assembleAlphaDebug`（4 ABI）+ artifact 上传全部成功。第三轮更新提交：run `52118510176`（`b873459e`）发布
   `android-v2.11.39-build.5` 但校验步骤报错（`isLatest` 字段），修复 `bbc4b074` 后 run `52120608707`（首跑遇
   `raw.githubusercontent.com` 503 瞬时失败，`gh run rerun --failed` 后 success）发布 `android-v2.11.39-build.6`
-  （`versionCode 211045`，APK 150,574,343 字节，`sha256 77161c75…c497efb`，`latest` 指向它；旧 release 保留）。
+  （`versionCode 211045`）；docs 提交 run `52122264183` → `android-v2.11.39-build.7`（211046）；第四轮修复 run `52123723826`
+  → `android-v2.11.39-build.8`（211047，`latest` 指向它；旧 release 保留、tag 不冲突）。PR/`workflow_dispatch` 只构建上传
+  artifact（无 fork 签名、不发 Release）。
 - **应用内更新的限制**：安装必须由用户在系统确认框点「更新」（Android 不允许应用静默安装），Android 8+ 首次还要在系统设置页
   允许「来自此来源的应用」；换签名（上游 debug 签名 ↔ fork 签名）需卸载重装并清数据。`latest-android.json`/APK 默认从 GitHub
-  Release 下载（VPN 开启时经内核 TUN 转发；AVD 上经 TUN 下载 62 MB 偶发 `Download failed: unexpected end of stream`，`RETRY`
-  后成功，失败不残留、不安装）。`RETRY` 复用已取得的 manifest（manifest 变更后需先 `CHECK FOR UPDATES`）。本机直连
-  github.com 超时，设备 E2E 用本地 HTTP 更新源覆盖 `UPDATE_MANIFEST_URL`，GitHub Release 默认 URL 的设备端完整链路未在模拟器
-  实测（Release 资产/JSON/`latest` 经 API 与代理校验）。Release 为 debug 变体（约 150 MB，4 ABI universal，`versionName` 带
-  `.Alpha.debug`）。取消下载、签名不符分支只做单测覆盖，未在设备上端到端触发；真机/arm64 未验证。
+  Release 下载（VPN 开启时经内核 TUN 转发）。本地测试服务在 62 MB `sendall` 后立刻关闭连接时，经模拟器 SLIRP 偶发
+  `Download failed: unexpected end of stream`（`toybox nc` 直下完整，服务加 3 秒关闭延迟后一次成功；失败不残留、可重试）。
+  `RETRY` 复用已取得的 manifest（manifest 变更后需先 `CHECK FOR UPDATES`）。本机直连 github.com 超时，设备 E2E 用本地 HTTP
+  更新源覆盖 `UPDATE_MANIFEST_URL`，GitHub Release 默认 URL 的设备端完整链路未在模拟器实测（Release 资产/JSON/`latest` 经
+  API 与代理校验）。Release 为 debug 变体（约 150 MB，4 ABI universal，`versionName` 带 `.Alpha.debug`）。取消下载、签名不符分支
+  只做单测覆盖，未在设备上端到端触发；真机/arm64 未验证。
 - 内核 Alpha 分支与上游 CMFA 保持同版本基线（v2.11.39 / mihomo `Alpha` 子模块当前提交）；本 fork 的改动尽量收敛在
   `service/.../exitip/`、`design/ExitIp*`、`ExitIpActivity`、`core` 桥接层和 `ConfigurationModule` 一处加载调用，便于后续同步上游。
 
