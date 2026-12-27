@@ -71,6 +71,23 @@ object UpdateLogic {
         return if (dir.isEmpty()) manifest.apk else "$dir/${manifest.apk}"
     }
 
+    /**
+     * True when an already verified APK (from a previous download) can be reused after a re-check:
+     * the manifest still describes the same version/hash and the file on disk still matches the
+     * declared size. Avoids re-downloading an APK that was already verified in this process.
+     */
+    fun canReuseVerifiedApk(
+        apkPath: String,
+        previousManifest: UpdateManifest?,
+        manifest: UpdateManifest,
+        actualSize: Long,
+        exists: Boolean,
+    ): Boolean =
+        apkPath.isNotBlank() && exists && previousManifest != null &&
+            previousManifest.versionCode == manifest.versionCode &&
+            previousManifest.sha256 == manifest.sha256 &&
+            (manifest.size <= 0 || actualSize == manifest.size)
+
     fun isSha256Hex(value: String): Boolean =
         value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
 

@@ -249,4 +249,29 @@ class UpdateLogicTest {
         assertEquals(UpdatePhase.Idle, cancelledIdle.phase)
         assertEquals(UpdateError.Cancelled, cancelledIdle.error)
     }
+
+    @Test
+    fun reusesVerifiedApkOnlyWhenManifestAndFileStillMatch() {
+        val manifest = UpdateManifestParser.parse(manifestJson(size = 3, sha256 = shaAbc))
+        val path = "/tmp/update.apk"
+
+        assertTrue(UpdateLogic.canReuseVerifiedApk(path, manifest, manifest, actualSize = 3, exists = true))
+        // Different size on disk (file truncated/replaced) -> must not reuse.
+        assertFalse(UpdateLogic.canReuseVerifiedApk(path, manifest, manifest, actualSize = 2, exists = true))
+        // Missing file -> must not reuse.
+        assertFalse(UpdateLogic.canReuseVerifiedApk(path, manifest, manifest, actualSize = 3, exists = false))
+        // No previously verified path -> must not reuse.
+        assertFalse(UpdateLogic.canReuseVerifiedApk("", manifest, manifest, actualSize = 3, exists = true))
+        // No previous manifest -> must not reuse.
+        assertFalse(UpdateLogic.canReuseVerifiedApk(path, null, manifest, actualSize = 3, exists = true))
+        // Manifest changed (new build) -> must not reuse.
+        val newer = UpdateManifestParser.parse(manifestJson(versionCode = 211043, sha256 = shaAbc))
+        assertFalse(UpdateLogic.canReuseVerifiedApk(path, manifest, newer, actualSize = 3, exists = true))
+        // Same version but different sha256 -> must not reuse.
+        val otherHash = UpdateManifestParser.parse(manifestJson(versionCode = 211042, sha256 = shaEmpty))
+        assertFalse(UpdateLogic.canReuseVerifiedApk(path, manifest, otherHash, actualSize = 3, exists = true))
+        // size == 0 in manifest means "size not checked".
+        val noSize = UpdateManifestParser.parse(manifestJson(size = 0, sha256 = shaAbc))
+        assertTrue(UpdateLogic.canReuseVerifiedApk(path, noSize, noSize, actualSize = 12345, exists = true))
+    }
 }

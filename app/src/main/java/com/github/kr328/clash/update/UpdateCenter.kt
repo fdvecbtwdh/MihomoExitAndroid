@@ -37,6 +37,11 @@ object UpdateCenter {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
     private const val AUTO_CHECK_INTERVAL_MS = 30 * 60 * 1000L
+    private const val MAX_APK_BYTES = 300L * 1024 * 1024
+
+    private class DownloadTooLargeException(message: String) : IOException(message)
+
+    private val installInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(UpdateState())
@@ -57,6 +62,14 @@ object UpdateCenter {
         appContext = ctx
         val (code, name) = readInstalledVersion(ctx)
         _state.value = UpdateState(currentVersionCode = code, currentVersionName = name)
+        // A process killed mid-download leaves a `*.part` behind; drop stale partial files.
+        try {
+            File(ctx.filesDir, "updates").listFiles()?.forEach { file ->
+                if (file.name.endsWith(".part")) deleteQuietly(file)
+            }
+        } catch (e: Exception) {
+            // housekeeping only
+        }
         initialized = true
     }
 
@@ -91,6 +104,7 @@ object UpdateCenter {
     suspend fun checkNow(context: Context): UpdateManifest? = withContext(Dispatchers.IO) {
         init(context)
         val ctx = requireContext()
+        val previous = _state.value
         _state.update { reduceUpdateState(it, UpdateEvent.CheckStarted) }
         try {
             val body = httpGetText(manifestUrl())
@@ -113,6 +127,19 @@ object UpdateCenter {
                     reduceUpdateState(it, UpdateEvent.CheckSucceeded(manifest, available = true))
                 }
                 cleanupDownloads(ctx, keep = manifest.apk)
+                // Re-checking while a verified APK for the same manifest is still on disk should not
+                // force a re-download: restore ReadyToInstall when the file still matches.
+                val local = File(updatesDir(ctx), manifest.apk)
+                if (UpdateLogic.canReuseVerifiedApk(
+                        previous.apkPath,
+                        previous.manifest,
+                        manifest,
+                        local.length(),
+                        local.isFile && File(previous.apkPath).isFile,
+                    )
+                ) {
+                    _state.update { reduceUpdateState(it, UpdateEvent.Verified(previous.apkPath)) }
+                }
                 manifest
             } else {
                 _state.update {
@@ -152,8 +179,13 @@ object UpdateCenter {
         val now = System.currentTimeMillis()
         val last = uiStore.autoCheckUpdateLast
         if (last in 1..now && now - last < AUTO_CHECK_INTERVAL_MS) return null
-        uiStore.autoCheckUpdateLast = now
-        return checkNow(ctx)
+        val manifest = checkNow(ctx)
+        // Only remember the attempt when the check actually completed (manifest fetched, whether an
+        // update is available or not); a network failure may be retried on the next app start.
+        if (_state.value.phase != UpdatePhase.Failed) {
+            uiStore.autoCheckUpdateLast = now
+        }
+        return manifest
     }
 
     fun triggerCheck(context: Context) {
@@ -265,6 +297,11 @@ object UpdateCenter {
                 _state.update { reduceUpdateState(it, UpdateEvent.Cancelled) }
             }
             throw e
+        } catch (e: DownloadTooLargeException) {
+            deleteQuietly(partFile)
+            _state.update {
+                reduceUpdateState(it, UpdateEvent.DownloadFailed(UpdateError.SizeMismatch, e.message ?: ""))
+            }
         } catch (e: Exception) {
             deleteQuietly(partFile)
             _state.update {
@@ -279,40 +316,48 @@ object UpdateCenter {
     }
 
     private suspend fun installDownloaded(context: Context) {
-        val current = _state.value
-        val manifest = current.manifest ?: return
-        if (current.phase != UpdatePhase.ReadyToInstall && current.phase != UpdatePhase.NeedsPermission) return
-        val apkFile = if (current.apkPath.isNotBlank()) {
-            File(current.apkPath)
-        } else {
-            File(updatesDir(context), manifest.apk)
-        }
-        if (!apkFile.isFile || (manifest.size > 0 && apkFile.length() != manifest.size)) {
-            _state.update {
-                reduceUpdateState(it, UpdateEvent.DownloadFailed(UpdateError.Storage, "apk missing or size changed"))
+        // Guard against re-entry: a double tap or onForegroundResumed racing with a manual install
+        // must not launch the system installer twice.
+        if (!installInProgress.compareAndSet(false, true)) return
+        try {
+            val current = _state.value
+            val manifest = current.manifest ?: return
+            if (current.phase != UpdatePhase.ReadyToInstall && current.phase != UpdatePhase.NeedsPermission) return
+            val apkFile = if (current.apkPath.isNotBlank()) {
+                File(current.apkPath)
+            } else {
+                File(updatesDir(context), manifest.apk)
             }
-            return
-        }
-        val signatureOk = withContext(Dispatchers.IO) {
-            UpdateInstaller.signatureMatches(context, apkFile)
-        }
-        if (!signatureOk) {
-            _state.update { reduceUpdateState(it, UpdateEvent.InstallRefusedSignature) }
-            return
-        }
-        if (!UpdateInstaller.canRequestPackageInstalls(context)) {
-            _state.update { reduceUpdateState(it, UpdateEvent.InstallNeedsPermission) }
-            return
-        }
-        val launched = withContext(Dispatchers.Main) {
-            UpdateInstaller.launchInstaller(context, apkFile)
-        }
-        if (launched) {
-            _state.update { reduceUpdateState(it, UpdateEvent.InstallerLaunched) }
-        } else {
-            _state.update {
-                reduceUpdateState(it, UpdateEvent.InstallLaunchFailed("no package installer activity"))
+            if (!apkFile.isFile || (manifest.size > 0 && apkFile.length() != manifest.size)) {
+                _state.update {
+                    reduceUpdateState(it, UpdateEvent.DownloadFailed(UpdateError.Storage, "apk missing or size changed"))
+                }
+                return
             }
+            val archiveOk = withContext(Dispatchers.IO) {
+                UpdateInstaller.signatureMatches(context, apkFile) &&
+                    UpdateInstaller.archiveVersionCode(context, apkFile) == manifest.versionCode
+            }
+            if (!archiveOk) {
+                _state.update { reduceUpdateState(it, UpdateEvent.InstallRefusedSignature) }
+                return
+            }
+            if (!UpdateInstaller.canRequestPackageInstalls(context)) {
+                _state.update { reduceUpdateState(it, UpdateEvent.InstallNeedsPermission) }
+                return
+            }
+            val launched = withContext(Dispatchers.Main) {
+                UpdateInstaller.launchInstaller(context, apkFile)
+            }
+            if (launched) {
+                _state.update { reduceUpdateState(it, UpdateEvent.InstallerLaunched) }
+            } else {
+                _state.update {
+                    reduceUpdateState(it, UpdateEvent.InstallLaunchFailed("no package installer activity"))
+                }
+            }
+        } finally {
+            installInProgress.set(false)
         }
     }
 
@@ -387,6 +432,9 @@ object UpdateCenter {
             val code = connection.responseCode
             if (code != 200) throw IOException("HTTP $code")
             val contentLength = connection.contentLengthLong
+            if (expectedSize > 0 && contentLength > 0 && contentLength != expectedSize) {
+                throw DownloadTooLargeException("content-length $contentLength != expected $expectedSize")
+            }
             val total = if (expectedSize > 0) expectedSize else contentLength
             var written = 0L
             connection.inputStream.use { input ->
@@ -396,8 +444,11 @@ object UpdateCenter {
                         currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
                         if (read < 0) break
-                        output.write(buffer, 0, read)
                         written += read
+                        if (written > MAX_APK_BYTES || (expectedSize > 0 && written > expectedSize)) {
+                            throw DownloadTooLargeException("download exceeds expected size ($written bytes)")
+                        }
+                        output.write(buffer, 0, read)
                         onProgress(written, total)
                     }
                     output.flush()

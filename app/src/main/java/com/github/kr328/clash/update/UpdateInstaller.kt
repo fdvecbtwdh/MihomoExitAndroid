@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import java.io.File
 import java.security.MessageDigest
 
@@ -30,19 +31,35 @@ object UpdateInstaller {
         }
     }
 
-    /** True when the APK archive is signed by the same certificate(s) as the installed app. */
+    /**
+     * True when the APK archive is for this very package (same package name) and is signed by the
+     * same certificate(s) as the installed app. Prevents handing an unrelated (or re-targeted) APK
+     * with the same signing key to the system installer.
+     */
     fun signatureMatches(context: Context, apkFile: File): Boolean {
         return try {
             if (!apkFile.isFile) return false
             val pm = context.packageManager
             val flags = signingFlags()
             val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return false
+            if (archive.packageName != context.packageName) return false
             val installed = pm.getPackageInfo(context.packageName, flags) ?: return false
             val archiveSigs = signaturesOf(archive)
             val installedSigs = signaturesOf(installed)
             archiveSigs.isNotEmpty() && installedSigs.isNotEmpty() && archiveSigs == installedSigs
         } catch (e: Exception) {
             false
+        }
+    }
+
+    /** versionCode declared inside the APK archive, or -1 when it cannot be read. */
+    fun archiveVersionCode(context: Context, apkFile: File): Int {
+        return try {
+            if (!apkFile.isFile) return -1
+            val archive = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0) ?: return -1
+            PackageInfoCompat.getLongVersionCode(archive).toInt()
+        } catch (e: Exception) {
+            -1
         }
     }
 
