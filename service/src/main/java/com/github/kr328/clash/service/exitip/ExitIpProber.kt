@@ -51,7 +51,7 @@ object ExitIpProber {
                 val code = connection.responseCode
                 val headers = readHeaders(connection)
                 val body = readLimited(if (code in 200..299) connection.inputStream else connection.errorStream)
-                if (code in 300..399 && redirects < 3) {
+                if (code in 300..399 && redirects < 3 && target.followRedirects) {
                     val location = headers["location"]
                     if (!location.isNullOrBlank()) {
                         try {
@@ -132,16 +132,98 @@ object ExitIpProber {
         )
     }
 
+    /**
+     * Fetches [url] once (following up to 3 redirects) through the core's local HTTP listener when
+     * [proxyPort] > 0, otherwise directly; classifies status / title / Cloudflare markers and
+     * builds a preset suggestion. Never throws.
+     */
+    fun inspectUrl(
+        proxyPort: Int,
+        url: String,
+        timeoutMs: Int,
+        proxyHost: String = "127.0.0.1",
+    ): ExitIpTargetInspectResult {
+        val via = if (proxyPort > 0) "proxy" else "direct"
+        val started = System.currentTimeMillis()
+        var currentUrl = try {
+            URL(url)
+        } catch (e: Exception) {
+            return buildExitIpInspectResult(url, null, emptyMap(), "", via, 0, "Invalid URL: $url")
+        }
+        var redirects = 0
+        while (true) {
+            val connection = try {
+                if (proxyPort > 0) {
+                    openGet(currentUrl, proxyHost, proxyPort, timeoutMs)
+                } else {
+                    openGetDirect(currentUrl, timeoutMs)
+                }
+            } catch (e: Exception) {
+                val (_, error) = classifyException(e)
+                return buildExitIpInspectResult(
+                    url, null, emptyMap(), "", via, System.currentTimeMillis() - started, error
+                )
+            }
+            try {
+                val code = connection.responseCode
+                val headers = readHeaders(connection)
+                val body = readLimited(
+                    if (code in 200..299) connection.inputStream else connection.errorStream,
+                    EXIT_IP_INSPECT_MAX_BODY_BYTES
+                )
+                if (code in 300..399 && redirects < 3) {
+                    val location = headers["location"]
+                    if (!location.isNullOrBlank()) {
+                        try {
+                            currentUrl = URL(currentUrl, location)
+                            redirects += 1
+                            continue
+                        } catch (e: Exception) {
+                            // classify the redirect response as-is
+                        }
+                    }
+                }
+                return buildExitIpInspectResult(
+                    url = url,
+                    status = code,
+                    headers = headers,
+                    body = body,
+                    via = via,
+                    delayMs = System.currentTimeMillis() - started,
+                )
+            } catch (e: Exception) {
+                val (_, error) = classifyException(e)
+                return buildExitIpInspectResult(
+                    url, null, emptyMap(), "", via, System.currentTimeMillis() - started, error
+                )
+            } finally {
+                try {
+                    connection.disconnect()
+                } catch (ignored: Exception) {
+                }
+            }
+        }
+    }
+
     private fun openGet(url: URL, proxyHost: String, proxyPort: Int, timeoutMs: Int): HttpURLConnection {
         val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(proxyHost, proxyPort))
-        val connection = url.openConnection(proxy) as HttpURLConnection
+        return configureGet(url.openConnection(proxy) as HttpURLConnection, timeoutMs)
+    }
+
+    private fun openGetDirect(url: URL, timeoutMs: Int): HttpURLConnection =
+        configureGet(url.openConnection(Proxy.NO_PROXY) as HttpURLConnection, timeoutMs)
+
+    private fun configureGet(connection: HttpURLConnection, timeoutMs: Int): HttpURLConnection {
         connection.instanceFollowRedirects = false
         connection.connectTimeout = timeoutMs
         connection.readTimeout = timeoutMs
         connection.requestMethod = "GET"
         connection.useCaches = false
         connection.setRequestProperty("User-Agent", EXIT_IP_BROWSER_UA)
-        connection.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        connection.setRequestProperty(
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        )
         connection.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
         connection.setRequestProperty("Accept-Encoding", "identity")
         connection.setRequestProperty("Connection", "close")

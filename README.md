@@ -40,15 +40,38 @@ fork，在保持上游原有功能不变的前提下新增「出口 IP 选择」
   「允许来自此来源的应用」→ 系统安装确认（`FileProvider` + `ACTION_VIEW`）完成升级；升级保留 profile、设置与
   `exit-ip-pins.json`。CI 发布带 fork 签名的 GitHub Release（非 prerelease、`--latest`，tag
   `android-v2.11.39-build.<run_number>`）作为更新源，资产为 universal APK、`.apk.sha256`、`latest-android.json`。
+- **多站点探测预设 / Cloudflare 拦截 / 自动固定 + 定时巡检**（第二阶段，移植自 Windows 版 `09c3988f`）：
+  - 探测目标：内置 `E-Hentai`（原行为）、`hanime1.me`、`通用 Generic`（状态码 + CF 拦截，任意 URL）+ 自定义预设
+    （`files/clash/exit-ip-presets.json`，可保存/编辑/删除）；所有目标默认开启 **Cloudflare 挑战检测**（`cf-mitigated:
+    challenge`、503+cloudflare、`Just a moment` / `Attention Required` / `Checking your browser` / `Verify you are human` /
+    `cf-chl` / `challenge-platform` / `__cf_chl`；不用 `cf-ray` 误判）；判定顺序 banned → blocked → ok → failed；
+    自定义选项：正常/封禁/拦截关键词、可接受状态码、是否跟随重定向、CF 检测开关。
+  - 快捷生成预设：输入 URL → 抓一次响应（走当前内核本地 HTTP 监听或直连）→ 识别状态码/标题/CF 标记/候选关键词 →
+    预填可编辑表单，保存为预设。
+  - 自动模式：`扫描全部节点并自动固定`（按域名去重 → 枚举出口池 → 并行探测 → 每域名固定延迟最低且「ok + 出口校验一致」的
+    IP；手动固定过的域名跳过）；**定时巡检**（默认 5 分钟、1–60 可调、默认关闭、开启后持久化）检查自动固定 IP 是否仍可用，
+    失败先复测一次，仍不可用则从缓存候选 → 重扫出口池里选最低延迟可用 IP 切换（重载内核 + Selector 快照恢复 + 失败回滚），
+    都没有则记 `no-usable` 保留原 pin 下轮再试。`exit-ip-pins.json` 升到 v2（`auto` / `pins` / `items` 元数据，兼容旧
+    `{ "pins": {...} }`）；手动固定优先（自动扫描/巡检不覆盖）。
+  - 调度在 `:background` 进程内（`ExitIpRuntime` + `ExitIpManager` 协程循环）：VPN/代理服务运行时持续巡检；进程被杀后不再巡检，
+    下次打开应用或启动 VPN 时从持久化设置恢复（详见 docs 限制）。
+- **签名补强**：fork 签名显式启用 **v1 + v2 + v3**（AGP 默认只有 v1+v2，build.9 在真机报「缺少证书」）；CI 在发布前用
+  `apksigner verify --verbose --print-certs` 校验 v1/v2/v3 全为 true 且证书为 fork 证书，失败即 job 失败，并把结果写进
+  Release notes 与 `latest-android.json`。
 
 ### 使用
 
 1. 安装 debug APK（见「构建」）；首次启动允许通知权限，与 CMFA 可同时安装。
 2. 导入订阅：`Profile` → `+` → `URL`/`File`，或通过 `clash://install-config?url=...` 深链导入，然后在 `Profile` 列表点选使其成为
    Active（主界面显示 `Profile: <name> Activated`）。
-3. `Settings` → `Exit IP` → 选择节点（默认主策略组当前节点）→ 需要时切换探测目标/超时/并发 → `Scan exit IPs`。
+3. `Settings` → `Exit IP` → 选择节点（默认主策略组当前节点）→ 选择探测目标（E-Hentai / hanime1.me / 通用 / 自定义预设 /
+   自定义目标；可用「快捷生成预设」填入 URL 抓一次自动预填；自定义预设可保存/编辑/删除）→ 设置超时/并发 → `Scan exit IPs`。
 4. 在结果表里挑「可用 + ✓ 出口 IP 一致」的 IP 点 `Pin`；固定状态列表显示「Active · egress <IP> · Used by: <策略组>」即已生效
-   （实际出口经内核本地端口访问 `api.ipify.org` 比对过）。`Unpin` / `Unpin all` 恢复该域名轮询解析。
+   （实际出口经内核本地端口访问 `api.ipify.org` 比对过）。`Unpin` / `Unpin all` 恢复该域名轮询解析。固定项会显示来源
+   （自动/手动）、目标、延迟、最近检查与切换原因。
+5. 自动模式（`Auto pin & timed patrol`）：点 `Scan all nodes & auto-pin` 按域名自动固定延迟最低的可用 IP（建议先把目标选为
+   「通用 Generic」或 ipify 自定义预设，避免大量请求真实站点）；打开 `Auto mode` 并按需设置巡检间隔（1–60 分钟）→
+   `Patrol now` 立即巡检。自动模式关闭后停止定时巡检但保留已有固定。
 
 注意：扫描会临时重载内核配置，现有连接会短暂中断（与修改覆写设置类似）；扫描期间不要更新订阅或修改覆写（会排队等待），
 也不要同时固定/取消固定（会被拒绝并提示）。
@@ -71,7 +94,9 @@ fork，在保持上游原有功能不变的前提下新增「出口 IP 选择」
   `local.properties` 的 `mihomoexit.signing.keystore` / `.password` / `.alias` / `.key.password`）。keystore 与密码不入库
   （本机在 `C:\Users\gusiy\tools\mihomoexit-signing\`，证书 SHA-256 `36c772b8…3c58cb`）。GitHub Actions 用仓库 Secrets
   `ANDROID_KEYSTORE_BASE64`（keystore 的 base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`
-  在 runner 临时目录解码并在 job 末尾删除。
+  在 runner 临时目录解码并在 job 末尾删除。fork 签名显式启用 **v1 + v2 + v3**（`enableV1Signing/enableV2Signing/
+  enableV3Signing = true`；build.9 只有 v1+v2，真机报「缺少证书」）；CI 在构建后用 `apksigner verify --verbose --print-certs`
+  校验 v1/v2/v3 全为 true 且证书为 fork 证书，失败即 job 失败，并把签名摘要写进 Release notes 与 `latest-android.json`。
 - 本地复现：`gh release download` 或本地自建更新源即可，例如 `python -m http.server 18080 --bind 127.0.0.1`（模拟器内经
   `http://10.0.2.2:18080/latest-android.json` 访问，需用 `-PupdateManifestUrl=http://10.0.2.2:18080/latest-android.json` 编译
   APK；`network_security_config.xml` 已对 `10.0.2.2`/`127.0.0.1`/`localhost` 放开 cleartext）。用
@@ -131,12 +156,19 @@ $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 .\gradlew.bat :service:testAlphaDebugUnitTest :app:testAlphaDebugUnitTest
 ```
 
-Kotlin 单测（JVM，共 52 个用例）：`service` 42 个——DNS 报文构造/解析/出口池枚举、响应分类顺序（banned/blocked/ok/failed/timeout）、
-配置与 pin 合并（`mergeExitIpHosts`、pins JSON）、探测计划、默认节点解析、生效状态三态与「内核未运行」区分、结果按节点归属
-（`exitIpJobMatchesNode`），以及经本地 HTTP 代理的探测/重定向/超时/ipify 校验（进程内假代理）；`app` 10 个（`UpdateLogicTest`）——
-`latest-android.json` 解析与非法输入拒绝（versionCode、sha256、apk 文件名、apkUrl 协议、size/minSdk 等）、按 versionCode
-比较、APK URL 兜底推断、SHA-256、下载文件大小/摘要校验、检查与下载/校验/安装/取消状态机、重新检查时已校验 APK 的复用条件。
-详见 docs。
+Kotlin 单测（JVM，共 84 个用例）：`service` 74 个——
+- 第一阶段 42 个：DNS 报文构造/解析/出口池枚举、响应分类顺序（banned/blocked/ok/failed/timeout）、配置与 pin 合并
+  （`mergeExitIpHosts`、pins JSON）、探测计划、默认节点解析、生效状态三态与「内核未运行」区分、结果按节点归属
+  （`exitIpJobMatchesNode`），以及经本地 HTTP 代理的探测/重定向/超时/ipify 校验（进程内假代理）；
+- 第二阶段 32 个：`ExitIpAutoTest` 11（可用性判定、按延迟排序/排除、`decideExitIpPatrol` 的 keep/confirm/confirm 恢复/
+  缓存候选切换/重扫/重扫切换/无可用、`pickNodeForHost`/`groupExitIpNodesByHost`、间隔钳制、存储的 target 解析）、
+  `ExitIpPresetsPinsTest` 11（pins v1 兼容、v2 items/auto 解析清洗与钳制、损坏回退、v2 保存回环、预设解析跳非法/重复、
+  保存回环、upsert 新建/更新保留 createdAt、非法输入、删除）、`ExitIpInspectTest` 10（HTML 实体/标题、JSON 接口不猜词、
+  CF 挑战页识别/预填、正常 HTML 关键词、错误兜底、hanime1/Generic 分类、CF 关键词与检测开关、状态码/重定向选项、显式空关键词、
+  内置目标归一化）。
+`app` 10 个（`UpdateLogicTest`）：`latest-android.json` 解析与非法输入拒绝（versionCode、sha256、apk 文件名、apkUrl 协议、
+size/minSdk 等）、按 versionCode 比较、APK URL 兜底推断、SHA-256、下载文件大小/摘要校验、检查与下载/校验/安装/取消状态机、
+重新检查时已校验 APK 的复用条件。详见 docs。
 
 ### 验证记录（2026-12-27，本机 Windows + AVD test35）
 
@@ -182,6 +214,23 @@ Kotlin 单测（JVM，共 52 个用例）：`service` 42 个——DNS 报文构�
   `UPDATE` → `App installed.` → `versionCode=211042`、profile 仍 Active、pin 保留、`files/updates` 在 `UpToDate` 后清空、
   启动 VPN 后 `Active · egress 48.198.72.124`。期间 `Download failed: unexpected end of stream` 已定位为本地测试服务
   `sendall` 后立刻关闭连接经模拟器 SLIRP 的竞态（`toybox nc` 直下完整、服务加 3 秒关闭延迟后一次成功），非应用逻辑问题。
+- 签名补强（`9a7fd321`，真机报「缺少证书」）：fork 签名显式开 v1+v2+v3；本地 APK 与 CI Release `android-v2.11.39-build.10`
+  （run `52149872656`，`versionCode 211049`，APK 150,576,394 字节，`sha256 115a8a23…3513d`）`apksigner verify --verbose
+  --print-certs` 均为 `v1=true v2=true v3=true`，证书 `36c772b8…3c58cb`；CI 在发布前校验并在 notes/`latest-android.json` 写入
+  `Signature: v1=true v2=true v3=true cert_sha256=…`。Release 仍为 debug 变体（release 变体评估见 docs）。
+- 第二阶段（预设/CF/自动/巡检）验证：单测 84 个全过（`service` 74 + `app` 10）；AVD 上从 `build.3`（211042）经应用内更新升到
+  本地 `build.11`（211050，v1+v2+v3 fork 签名）后（`serve4.py` 本地源、第一次流错误后 RETRY 成功、系统确认、`App installed`），
+  再用 `adb install -r` 装 `build.12`/`build.13`（UI 修复）验证：快捷生成 `https://api.ipify.org?format=json` → `HTTP 200 ·
+  via proxy · OK`，预填表单并保存预设 `ipify` → 改名 `ipify-v2`（`okStatuses [200]`、`followRedirects false`、createdAt 保留）
+  → 删除；`Scan all nodes & auto-pin`（目标 ipify-v2）`Done: 10/10 domains processed, 7 auto-pinned`（另 3 个域名 DNS 无 A 记录），
+  `exit-ip-pins.json` 为 v2（`auto` + `source:auto` + target 快照 + candidates），选中域名 `Active · egress …`；开自动模式、间隔 1
+  分钟 → 定时轮次 `checked 7 auto pin(s): keep 7` 并更新每项 `lastCheck*`；把 `hkv6c…` 的 pin 改成 `192.0.2.123` 后「立即巡检」
+  → 复测 → 缓存候选 → 切换 `172.197.201.219`（`lastSwitchFrom=192.0.2.123`、`switched 1`、`hot-reloaded core`），页面显示
+  `Active · egress 172.197.201.219`；重装/重启进程后 `auto.enabled/intervalMinutes` 与 7 条 pin 保留；关自动模式后 72 秒
+  `lastRunAt` 不再变化；手动 `PIN` 记 `source:manual` + 目标/延迟/`manual pin`，随后 `Scan all` 该域名 `Manual pin kept …
+  (skipped)`、巡检 `checked 6 auto pin(s)`；`UNPIN`/`UNPIN ALL` 正常；hanime1 预设 1 次单节点扫描（`🇯🇵日本-A(通用)`，池 2 个）→
+  `Done: ok 0 · blocked 2`，两条 `Cloudflare challenge · Cloudflare challenge page (attention required)` 且出口校验一致
+  （hanime1 共 2 次请求，E-Hentai 0 次）。
 - 完整命令原文、输出与未验证项见 `docs/exit-ip-picker-android.md`。
 
 ### 已知限制
@@ -211,6 +260,18 @@ Kotlin 单测（JVM，共 52 个用例）：`service` 42 个——DNS 报文构�
   更新源覆盖 `UPDATE_MANIFEST_URL`，GitHub Release 默认 URL 的设备端完整链路未在模拟器实测（Release 资产/JSON/`latest` 经
   API 与代理校验）。Release 为 debug 变体（约 150 MB，4 ABI universal，`versionName` 带 `.Alpha.debug`）。取消下载、签名不符分支
   只做单测覆盖，未在设备上端到端触发；真机/arm64 未验证。
+- **第二阶段（预设 / 自动模式）的限制**：定时巡检调度在 `:background` 进程内（`ExitIpRuntime` 协程循环），只在进程存活时
+  运行（VPN/代理服务运行时由前台服务保活）；进程被杀/强制停止后停止，下次打开应用或启动 VPN 时从 `exit-ip-pins.json` 的
+  `auto.*` 恢复并排下一轮（不补跑，没有 WorkManager）。VPN/代理服务未运行时跳过巡检轮次。自动扫描目标沿用页面当前选择
+  （默认 E-Hentai，大范围扫描请先选「通用」或自定义 ipify 预设）。每次探测会请求目标站点 1 次 + ipify 1 次；10 个域名自动扫描约
+  2 分钟。自动扫描进度结果只在内存（进程重启清空；pin/元数据持久化）。快捷生成只抓 1 次（最多 3 次重定向、正文 ≤64 KB、
+  不执行 JS）；内核未加载时直连。未在设备验证：自动扫描取消按钮端到端、`no-usable` 分支展示、hanime1 的 ok 出口、真机/arm64。
+- **签名 / release 变体**：Release 仍为 debug 变体（`application-debuggable=true`、`versionName` 带 `.Alpha.debug`、约 150 MB
+  4 ABI universal，但已显式启用 v1+v2+v3 且 CI 校验）。本轮实测过 release 变体：把 `TMP/GOCACHE` 放到有空间的盘后
+  `:app:assembleAlphaRelease` 能构建（52 MB、v1/v2/v3、非 debuggable）并覆盖安装启动，但运行时 Exit IP 快照失败（R8 去掉了
+  kotlinx.serialization 的 serializer：`configError decode failed: Serializer for class … is not found`，pins/auto/presets 读不出，
+  `proguard-rules.pro` 缺 keep 规则），因此 release 变体暂不可用，继续发布 debug 变体；是否投入补 keep 规则 + 全量回归待与用户
+  确认手机型号/系统/原始报错后决定（详见 docs「签名补强」）。
 - 内核 Alpha 分支与上游 CMFA 保持同版本基线（v2.11.39 / mihomo `Alpha` 子模块当前提交）；本 fork 的改动尽量收敛在
   `service/.../exitip/`、`design/ExitIp*`、`ExitIpActivity`、`core` 桥接层和 `ConfigurationModule` 一处加载调用，便于后续同步上游。
 

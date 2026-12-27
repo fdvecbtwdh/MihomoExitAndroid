@@ -7,6 +7,7 @@ import com.github.kr328.clash.core.model.*
 import com.github.kr328.clash.service.data.Selection
 import com.github.kr328.clash.service.data.SelectionDao
 import com.github.kr328.clash.service.exitip.ExitIpManager
+import com.github.kr328.clash.service.exitip.ExitIpRuntime
 import com.github.kr328.clash.service.remote.IClashManager
 import com.github.kr328.clash.service.remote.ILogObserver
 import com.github.kr328.clash.service.store.ServiceStore
@@ -18,7 +19,8 @@ class ClashManager(private val context: Context) : IClashManager,
     CoroutineScope by CoroutineScope(Dispatchers.IO) {
     private val store = ServiceStore(context)
     private var logReceiver: ReceiveChannel<LogMessage>? = null
-    private val exitIp: ExitIpManager by lazy { ExitIpManager(context, this) }
+    // Process-wide (ExitIpRuntime): the exit IP scheduler must outlive a single UI binding.
+    private val exitIp: ExitIpManager by lazy { ExitIpRuntime.manager(context) }
 
     override fun queryTunnelState(): TunnelState {
         return Clash.queryTunnelState()
@@ -96,6 +98,34 @@ class ClashManager(private val context: Context) : IClashManager,
 
     override suspend fun exitIpUnpin(request: String): String {
         return exitIp.unpin(request)
+    }
+
+    override suspend fun exitIpScanAll(request: String): String {
+        return exitIp.scanAll(request)
+    }
+
+    override suspend fun exitIpCancelAutoScan(): String {
+        return exitIp.cancelAutoScan()
+    }
+
+    override suspend fun exitIpSetAuto(request: String): String {
+        return exitIp.setAuto(request)
+    }
+
+    override suspend fun exitIpPatrolNow(): String {
+        return exitIp.patrolNow()
+    }
+
+    override suspend fun exitIpSavePreset(request: String): String {
+        return exitIp.savePreset(request)
+    }
+
+    override suspend fun exitIpDeletePreset(request: String): String {
+        return exitIp.deletePreset(request)
+    }
+
+    override suspend fun exitIpInspectTarget(request: String): String {
+        return exitIp.inspect(request)
     }
 
     override fun setLogObserver(observer: ILogObserver?) {

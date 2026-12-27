@@ -34,23 +34,34 @@ enum class ExitIpProbeState {
     Failed,
 }
 
+/**
+ * A probe target (builtin preset or custom). Mirrors the Windows client's ExitIpProbeTarget.
+ * `okStatuses` empty = accept 200..399; `followRedirects` / `cfChallengeDetection` default to true.
+ */
 @Serializable
 data class ExitIpProbeTarget(
-    val id: String,
-    val name: String,
+    val id: String = "",
+    val name: String = "",
     val url: String,
-    val bannedKeywords: List<String>,
-    val okKeywords: List<String>,
-    val blockedKeywords: List<String>,
+    val bannedKeywords: List<String> = emptyList(),
+    val okKeywords: List<String> = emptyList(),
+    val blockedKeywords: List<String> = emptyList(),
+    val okStatuses: List<Int> = emptyList(),
+    val followRedirects: Boolean = true,
+    val cfChallengeDetection: Boolean = true,
 )
 
 @Serializable
 data class ExitIpTargetInput(
+    val id: String? = null,
     val name: String? = null,
     val url: String,
     val bannedKeywords: List<String>? = null,
     val okKeywords: List<String>? = null,
     val blockedKeywords: List<String>? = null,
+    val okStatuses: List<Int>? = null,
+    val followRedirects: Boolean? = null,
+    val cfChallengeDetection: Boolean? = null,
 )
 
 @Serializable
@@ -81,6 +92,77 @@ data class ExitIpJob(
     val target: ExitIpProbeTarget = EXIT_IP_EHENTAI_TARGET,
 )
 
+/** Per-domain progress of the "scan all nodes and auto-pin" job. */
+@Serializable
+data class ExitIpAutoDomainResult(
+    val host: String,
+    val nodes: List<String> = emptyList(),
+    /** pending | scanning | probing | done | skipped | error */
+    val state: String = "pending",
+    val pool: List<String> = emptyList(),
+    val results: Map<String, ExitIpProbeResult> = emptyMap(),
+    val total: Int = 0,
+    val done: Int = 0,
+    val error: String = "",
+    val message: String = "",
+    val bestIp: String = "",
+    val bestDelayMs: Long? = null,
+    val pinned: Boolean = false,
+    /** auto | manual | "" */
+    val source: String = "",
+)
+
+@Serializable
+data class ExitIpAutoJob(
+    val state: String = "idle",
+    val target: ExitIpProbeTarget = EXIT_IP_GENERIC_TARGET,
+    val domains: List<ExitIpAutoDomainResult> = emptyList(),
+    val total: Int = 0,
+    val done: Int = 0,
+    val currentHost: String = "",
+    val error: String = "",
+    val startedAt: Long = 0,
+    val finishedAt: Long? = null,
+    val cancelled: Boolean = false,
+    val pinnedCount: Int = 0,
+)
+
+@Serializable
+data class ExitIpPinMeta(
+    val source: String = "manual",
+    val target: ExitIpProbeTarget? = null,
+    val node: String = "",
+    val delayMs: Long? = null,
+    val timeoutSeconds: Int? = null,
+    val pinnedAt: Long = 0,
+    val lastCheckAt: Long = 0,
+    val lastCheckState: String = "",
+    val lastCheckDetail: String = "",
+    val lastSwitchAt: Long = 0,
+    val lastSwitchFrom: String = "",
+    val lastSwitchReason: String = "",
+    val lastError: String = "",
+    /** ok | no-usable | error | "" */
+    val status: String = "",
+    val candidates: List<String> = emptyList(),
+)
+
+@Serializable
+data class ExitIpAutoSettings(
+    val enabled: Boolean = false,
+    val intervalMinutes: Int = EXIT_IP_DEFAULT_INTERVAL_MINUTES,
+    val lastRunAt: Long = 0,
+    val lastResult: String = "",
+)
+
+/** v2 exit-ip-pins.json: { version: 2, auto, pins, items }; v1 { pins } is still accepted. */
+@Serializable
+data class ExitIpPinStore(
+    val pins: Map<String, String> = emptyMap(),
+    val items: Map<String, ExitIpPinMeta> = emptyMap(),
+    val auto: ExitIpAutoSettings = ExitIpAutoSettings(),
+)
+
 @Serializable
 data class ExitIpPinView(
     val host: String,
@@ -89,6 +171,69 @@ data class ExitIpPinView(
     val active: Boolean? = null,
     val egressIp: String = "",
     val usedBy: List<String> = emptyList(),
+    val source: String = "manual",
+    val targetName: String = "",
+    val node: String = "",
+    val delayMs: Long? = null,
+    val pinnedAt: Long = 0,
+    val lastCheckAt: Long = 0,
+    val lastCheckState: String = "",
+    val lastCheckDetail: String = "",
+    val lastSwitchAt: Long = 0,
+    val lastSwitchFrom: String = "",
+    val lastSwitchReason: String = "",
+    val lastError: String = "",
+    val status: String = "",
+    val candidateCount: Int = 0,
+)
+
+@Serializable
+data class ExitIpCustomPreset(
+    val id: String,
+    val name: String,
+    val url: String,
+    val bannedKeywords: List<String> = emptyList(),
+    val okKeywords: List<String> = emptyList(),
+    val blockedKeywords: List<String> = emptyList(),
+    val okStatuses: List<Int> = emptyList(),
+    val followRedirects: Boolean = true,
+    val cfChallengeDetection: Boolean = true,
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
+)
+
+@Serializable
+data class ExitIpPresetInput(
+    val id: String? = null,
+    val name: String,
+    val url: String,
+    val bannedKeywords: List<String>? = null,
+    val okKeywords: List<String>? = null,
+    val blockedKeywords: List<String>? = null,
+    val okStatuses: List<Int>? = null,
+    val followRedirects: Boolean? = null,
+    val cfChallengeDetection: Boolean? = null,
+)
+
+@Serializable
+data class ExitIpPresetDeleteRequest(
+    val id: String = "",
+)
+
+@Serializable
+data class ExitIpAutoView(
+    val enabled: Boolean = false,
+    val intervalMinutes: Int = EXIT_IP_DEFAULT_INTERVAL_MINUTES,
+    val lastRunAt: Long = 0,
+    val lastResult: String = "",
+)
+
+@Serializable
+data class ExitIpPatrolView(
+    val running: Boolean = false,
+    val lastRunAt: Long = 0,
+    val lastResult: String = "",
+    val nextRunAt: Long = 0,
 )
 
 @Serializable
@@ -109,14 +254,35 @@ data class ExitIpGroupView(
 )
 
 @Serializable
+data class ExitIpTargetInspectResult(
+    val url: String,
+    val status: Int? = null,
+    val title: String = "",
+    val server: String = "",
+    val cfMitigated: String = "",
+    val blocked: Boolean = false,
+    val blockedReason: String = "",
+    /** proxy | direct */
+    val via: String = "direct",
+    val delayMs: Long? = null,
+    val keywords: List<String> = emptyList(),
+    val suggested: ExitIpPresetInput? = null,
+    val error: String = "",
+)
+
+@Serializable
 data class ExitIpSnapshot(
     val job: ExitIpJob = ExitIpJob(),
+    val autoJob: ExitIpAutoJob = ExitIpAutoJob(),
     val pins: List<ExitIpPinView> = emptyList(),
     val nodes: List<ExitIpNodeView> = emptyList(),
     val groups: List<ExitIpGroupView> = emptyList(),
     val defaultNode: String = "",
     /** true when a config is loaded in the in-process core (proxy groups / selections are known). */
     val kernelLoaded: Boolean = false,
+    val presets: List<ExitIpCustomPreset> = emptyList(),
+    val auto: ExitIpAutoView = ExitIpAutoView(),
+    val patrol: ExitIpPatrolView = ExitIpPatrolView(),
 )
 
 @Serializable
@@ -128,9 +294,30 @@ data class ExitIpScanRequest(
 )
 
 @Serializable
+data class ExitIpAutoScanRequest(
+    val target: ExitIpTargetInput? = null,
+    val timeoutSeconds: Int? = null,
+    val workers: Int? = null,
+)
+
+@Serializable
+data class ExitIpSetAutoRequest(
+    val enabled: Boolean? = null,
+    val intervalMinutes: Int? = null,
+)
+
+@Serializable
+data class ExitIpInspectRequest(
+    val url: String,
+    val timeoutSeconds: Int? = null,
+)
+
+@Serializable
 data class ExitIpPinRequest(
     val host: String,
     val ip: String,
+    val target: ExitIpTargetInput? = null,
+    val delayMs: Long? = null,
 )
 
 @Serializable
@@ -144,6 +331,7 @@ data class ExitIpResult(
     val ok: Boolean = true,
     val error: String = "",
     val snapshot: ExitIpSnapshot? = null,
+    val inspect: ExitIpTargetInspectResult? = null,
 )
 
 @Serializable
@@ -196,9 +384,20 @@ data class ExitIpExtras(
     val probe: ExitIpProbeSpec? = null,
 )
 
+/** On-disk exit-ip-pins.json (v2). Kept as a separate type so `version` is always written. */
 @Serializable
 data class ExitIpPinFile(
+    val version: Int = 2,
+    val auto: ExitIpAutoSettings = ExitIpAutoSettings(),
     val pins: Map<String, String> = emptyMap(),
+    val items: Map<String, ExitIpPinMeta> = emptyMap(),
+)
+
+/** On-disk exit-ip-presets.json. */
+@Serializable
+data class ExitIpPresetFile(
+    val version: Int = 1,
+    val presets: List<ExitIpCustomPreset> = emptyList(),
 )
 
 data class ExitIpJobSummary(

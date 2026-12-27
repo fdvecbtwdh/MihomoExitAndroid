@@ -74,6 +74,13 @@ class ClashService : BaseService() {
 
         StatusProvider.serviceRunning = true
 
+        // MihomoExit: restart the exit IP patrol scheduler with the :background process.
+        try {
+            com.github.kr328.clash.service.exitip.ExitIpRuntime.ensureScheduler(this)
+        } catch (e: Exception) {
+            Log.w("Unable to start exit IP scheduler: ${e.message}", e)
+        }
+
         StaticNotificationModule.createNotificationChannel(this)
         StaticNotificationModule.notifyLoadingNotification(this)
 

@@ -1,6 +1,7 @@
 package com.github.kr328.clash.service.exitip
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -16,6 +17,25 @@ const val EXIT_IP_MIN_TIMEOUT_S = 3
 const val EXIT_IP_MAX_TIMEOUT_S = 30
 const val EXIT_IP_DEFAULT_WORKERS = 8
 const val EXIT_IP_MAX_WORKERS = 16
+const val EXIT_IP_DEFAULT_INTERVAL_MINUTES = 5
+const val EXIT_IP_MIN_INTERVAL_MINUTES = 1
+const val EXIT_IP_MAX_INTERVAL_MINUTES = 60
+const val EXIT_IP_MAX_PRESETS = 50
+const val EXIT_IP_MAX_CANDIDATES_STORED = 64
+
+/**
+ * Cloudflare challenge / block page body markers (case-insensitive). Deliberately does NOT use
+ * `cf-ray` / `server: cloudflare`: normal sites behind Cloudflare carry those too.
+ */
+val EXIT_IP_CF_CHALLENGE_KEYWORDS: List<String> = listOf(
+    "just a moment",
+    "attention required",
+    "checking your browser",
+    "verify you are human",
+    "cf-chl",
+    "challenge-platform",
+    "__cf_chl",
+)
 
 val EXIT_IP_EHENTAI_TARGET = ExitIpProbeTarget(
     id = "e-hentai",
@@ -23,7 +43,46 @@ val EXIT_IP_EHENTAI_TARGET = ExitIpProbeTarget(
     url = "https://e-hentai.org/",
     bannedKeywords = listOf("temporarily banned", "excessive request rate", "excessive pageloads"),
     okKeywords = listOf("e-hentai"),
-    blockedKeywords = listOf("just a moment", "attention required", "cf-chl", "challenge-platform"),
+    blockedKeywords = EXIT_IP_CF_CHALLENGE_KEYWORDS,
+    okStatuses = emptyList(),
+    followRedirects = true,
+    cfChallengeDetection = true,
+)
+
+/**
+ * hanime1.me: measured on 2026-12-27 (Windows client): blocked exit IPs get HTTP 403 with
+ * `cf-mitigated: challenge` and the title `Just a moment...` (body still contains "hanime1"), so
+ * the Cloudflare check has to run before the ok-keyword check. Normal page: 200 + "hanime1".
+ */
+val EXIT_IP_HANIME1_TARGET = ExitIpProbeTarget(
+    id = "hanime1",
+    name = "hanime1.me",
+    url = "https://hanime1.me/",
+    bannedKeywords = emptyList(),
+    okKeywords = listOf("hanime1"),
+    blockedKeywords = emptyList(),
+    okStatuses = emptyList(),
+    followRedirects = true,
+    cfChallengeDetection = true,
+)
+
+/** Generic target: acceptable status codes (default 200..399) + Cloudflare detection + optional keywords. */
+val EXIT_IP_GENERIC_TARGET = ExitIpProbeTarget(
+    id = "generic",
+    name = "Generic",
+    url = "https://api.ipify.org?format=json",
+    bannedKeywords = emptyList(),
+    okKeywords = emptyList(),
+    blockedKeywords = emptyList(),
+    okStatuses = emptyList(),
+    followRedirects = true,
+    cfChallengeDetection = true,
+)
+
+val EXIT_IP_BUILTIN_TARGETS: List<ExitIpProbeTarget> = listOf(
+    EXIT_IP_EHENTAI_TARGET,
+    EXIT_IP_HANIME1_TARGET,
+    EXIT_IP_GENERIC_TARGET,
 )
 
 private val IPV4_REGEX =
@@ -75,7 +134,7 @@ fun nodeHost(server: String): String {
     return server.trim().trimEnd('.').lowercase()
 }
 
-private fun cleanKeywords(value: List<String>?): List<String> {
+fun cleanExitIpKeywords(value: List<String>?): List<String> {
     if (value == null) return emptyList()
     val out = ArrayList<String>()
     for (item in value) {
@@ -83,6 +142,18 @@ private fun cleanKeywords(value: List<String>?): List<String> {
         if (text.isEmpty() || out.contains(text)) continue
         if (text.length > 80) continue
         out.add(text)
+        if (out.size >= 20) break
+    }
+    return out
+}
+
+fun normalizeExitIpOkStatuses(value: List<Int>?): List<Int> {
+    if (value == null) return emptyList()
+    val out = ArrayList<Int>()
+    for (item in value) {
+        if (item < 100 || item > 599) continue
+        if (out.contains(item)) continue
+        out.add(item)
         if (out.size >= 20) break
     }
     return out
@@ -99,30 +170,121 @@ fun isValidHttpUrl(value: String?): Boolean {
     }
 }
 
-fun normalizeExitIpTarget(input: ExitIpTargetInput?): ExitIpProbeTarget {
-    if (input == null || !isValidHttpUrl(input.url)) return EXIT_IP_EHENTAI_TARGET
-    val url = input.url.trim()
-    if (url == EXIT_IP_EHENTAI_TARGET.url && input.bannedKeywords == null && input.okKeywords == null && input.blockedKeywords == null) {
-        return EXIT_IP_EHENTAI_TARGET
-    }
-    val hostname = try {
+fun cloneExitIpTarget(target: ExitIpProbeTarget): ExitIpProbeTarget = target.copy(
+    bannedKeywords = target.bannedKeywords.toList(),
+    okKeywords = target.okKeywords.toList(),
+    blockedKeywords = target.blockedKeywords.toList(),
+    okStatuses = target.okStatuses.toList(),
+)
+
+private fun hostnameOf(url: String): String {
+    return try {
         URI(url).host ?: url
     } catch (e: Exception) {
         url
     }
-    val banned = cleanKeywords(input.bannedKeywords)
-    val okKeywords = cleanKeywords(input.okKeywords)
-    val blocked = cleanKeywords(input.blockedKeywords)
+}
+
+private fun hasExplicitTargetOverrides(input: ExitIpTargetInput): Boolean =
+    input.bannedKeywords != null ||
+        input.okKeywords != null ||
+        input.blockedKeywords != null ||
+        !input.okStatuses.isNullOrEmpty() ||
+        input.followRedirects != null ||
+        input.cfChallengeDetection != null
+
+/**
+ * Normalizes a probe target request exactly like the Windows client (`normalizeExitIpTarget`):
+ * builtin presets by id (or exact URL) when no explicit overrides are given; the generic target
+ * keeps its id and takes the form fields; any other URL becomes a `custom` target whose omitted
+ * keyword fields fall back to the E-Hentai defaults.
+ */
+fun normalizeExitIpTarget(input: ExitIpTargetInput?): ExitIpProbeTarget {
+    val id = input?.id?.trim()?.lowercase().orEmpty()
+    if (input != null && id == EXIT_IP_EHENTAI_TARGET.id && !hasExplicitTargetOverrides(input) &&
+        (input.url.isBlank() || input.url.trim() == EXIT_IP_EHENTAI_TARGET.url)
+    ) {
+        return cloneExitIpTarget(EXIT_IP_EHENTAI_TARGET)
+    }
+    if (input != null && id == EXIT_IP_HANIME1_TARGET.id && !hasExplicitTargetOverrides(input) &&
+        (input.url.isBlank() || input.url.trim() == EXIT_IP_HANIME1_TARGET.url)
+    ) {
+        return cloneExitIpTarget(EXIT_IP_HANIME1_TARGET)
+    }
+    if (input != null && id == EXIT_IP_GENERIC_TARGET.id) {
+        val url = if (isValidHttpUrl(input.url)) input.url.trim() else EXIT_IP_GENERIC_TARGET.url
+        val name = (input.name ?: EXIT_IP_GENERIC_TARGET.name).trim().take(60)
+        return ExitIpProbeTarget(
+            id = EXIT_IP_GENERIC_TARGET.id,
+            name = name.ifEmpty { EXIT_IP_GENERIC_TARGET.name },
+            url = url,
+            bannedKeywords = cleanExitIpKeywords(input.bannedKeywords),
+            okKeywords = cleanExitIpKeywords(input.okKeywords),
+            blockedKeywords = cleanExitIpKeywords(input.blockedKeywords),
+            okStatuses = normalizeExitIpOkStatuses(input.okStatuses),
+            followRedirects = input.followRedirects != false,
+            cfChallengeDetection = input.cfChallengeDetection != false,
+        )
+    }
+    if (input == null || !isValidHttpUrl(input.url)) return cloneExitIpTarget(EXIT_IP_EHENTAI_TARGET)
+    val url = input.url.trim()
+    if (!hasExplicitTargetOverrides(input)) {
+        if (url == EXIT_IP_EHENTAI_TARGET.url) return cloneExitIpTarget(EXIT_IP_EHENTAI_TARGET)
+        if (url == EXIT_IP_HANIME1_TARGET.url) return cloneExitIpTarget(EXIT_IP_HANIME1_TARGET)
+    }
+    val hostname = hostnameOf(url).ifEmpty { url }
+    val bannedKeywords =
+        if (input.bannedKeywords == null) EXIT_IP_EHENTAI_TARGET.bannedKeywords
+        else cleanExitIpKeywords(input.bannedKeywords)
     val labels = hostname.split('.')
     val defaultOk = if (labels.size >= 2) labels[labels.size - 2] else hostname
-    val name = input.name?.trim()?.take(60)?.ifEmpty { null } ?: hostname
+    val okKeywords =
+        if (input.okKeywords == null) listOf(defaultOk) else cleanExitIpKeywords(input.okKeywords)
+    val blockedKeywords =
+        if (input.blockedKeywords == null) EXIT_IP_EHENTAI_TARGET.blockedKeywords
+        else cleanExitIpKeywords(input.blockedKeywords)
     return ExitIpProbeTarget(
         id = "custom",
-        name = name,
+        name = (input.name ?: hostname).trim().take(60).ifEmpty { hostname },
         url = url,
-        bannedKeywords = banned.ifEmpty { EXIT_IP_EHENTAI_TARGET.bannedKeywords },
-        okKeywords = okKeywords.ifEmpty { listOf(defaultOk) },
-        blockedKeywords = blocked.ifEmpty { EXIT_IP_EHENTAI_TARGET.blockedKeywords },
+        bannedKeywords = bannedKeywords,
+        okKeywords = okKeywords,
+        blockedKeywords = blockedKeywords,
+        okStatuses = normalizeExitIpOkStatuses(input.okStatuses),
+        followRedirects = input.followRedirects != false,
+        cfChallengeDetection = input.cfChallengeDetection != false,
+    )
+}
+
+/** Deserializes a stored probe target (pins metadata); returns null when invalid. */
+fun parseExitIpProbeTarget(element: JsonElement?): ExitIpProbeTarget? {
+    if (element == null || element !is JsonObject) return null
+    val raw = try {
+        exitIpJson.decodeFromJsonElement(ExitIpProbeTarget.serializer(), element)
+    } catch (e: Exception) {
+        return null
+    }
+    if (!isValidHttpUrl(raw.url)) return null
+    val url = raw.url.trim()
+    val id = raw.id.trim().lowercase()
+    if (id == EXIT_IP_EHENTAI_TARGET.id && url == EXIT_IP_EHENTAI_TARGET.url) {
+        return cloneExitIpTarget(EXIT_IP_EHENTAI_TARGET)
+    }
+    if (id == EXIT_IP_HANIME1_TARGET.id && url == EXIT_IP_HANIME1_TARGET.url) {
+        return cloneExitIpTarget(EXIT_IP_HANIME1_TARGET)
+    }
+    return normalizeExitIpTarget(
+        ExitIpTargetInput(
+            id = if (id == EXIT_IP_GENERIC_TARGET.id) id else "custom",
+            name = raw.name.ifBlank { null },
+            url = url,
+            bannedKeywords = raw.bannedKeywords,
+            okKeywords = raw.okKeywords,
+            blockedKeywords = raw.blockedKeywords,
+            okStatuses = raw.okStatuses,
+            followRedirects = raw.followRedirects,
+            cfChallengeDetection = raw.cfChallengeDetection,
+        )
     )
 }
 
@@ -134,6 +296,54 @@ fun clampExitIpTimeout(value: Int?): Int {
 fun clampExitIpWorkers(value: Int?): Int {
     if (value == null) return EXIT_IP_DEFAULT_WORKERS
     return value.coerceIn(1, EXIT_IP_MAX_WORKERS)
+}
+
+fun clampExitIpIntervalMinutes(value: Int?): Int {
+    if (value == null) return EXIT_IP_DEFAULT_INTERVAL_MINUTES
+    return value.coerceIn(EXIT_IP_MIN_INTERVAL_MINUTES, EXIT_IP_MAX_INTERVAL_MINUTES)
+}
+
+data class CloudflareChallengeInfo(
+    val detected: Boolean,
+    val reason: String = "",
+    val marker: String = "",
+)
+
+/**
+ * Generic Cloudflare challenge/block detection (status, `cf-mitigated` header and challenge page
+ * body markers only — never `cf-ray` / `server: cloudflare` alone).
+ */
+fun detectExitIpCloudflareChallenge(
+    status: Int?,
+    server: String = "",
+    cfMitigated: String = "",
+    body: String = "",
+    enabled: Boolean = true,
+): CloudflareChallengeInfo {
+    if (!enabled) return CloudflareChallengeInfo(false)
+    val code = status ?: 0
+    val mitigated = cfMitigated.trim().lowercase()
+    if (mitigated.contains("challenge")) {
+        return CloudflareChallengeInfo(true, "cf-mitigated: challenge", "cf-mitigated")
+    }
+    if (code == 503 && server.lowercase().contains("cloudflare")) {
+        return CloudflareChallengeInfo(true, "HTTP 503 from Cloudflare", "503")
+    }
+    val lower = body.lowercase()
+    for (keyword in EXIT_IP_CF_CHALLENGE_KEYWORDS) {
+        if (lower.contains(keyword)) {
+            return CloudflareChallengeInfo(true, "Cloudflare challenge page ($keyword)", keyword)
+        }
+    }
+    return CloudflareChallengeInfo(false)
+}
+
+private fun exitIpStatusOkForTarget(target: ExitIpProbeTarget, code: Int): Boolean {
+    if (code < 200 || code >= 400) return false
+    if (target.okStatuses.isNotEmpty()) return target.okStatuses.contains(code)
+    // Without redirects, 3xx is only a redirect instruction (may lead to a login / challenge page).
+    if (!target.followRedirects && code >= 300) return false
+    return true
 }
 
 fun isSelectorGroupType(type: String): Boolean =
@@ -327,42 +537,330 @@ fun buildExitIpProbePlan(
     return ExitIpProbeSpec(node = nodeName, clones = clones, listeners = listeners)
 }
 
-fun loadExitIpPinsFromJson(raw: String?): Map<String, String> {
-    if (raw.isNullOrBlank()) return emptyMap()
-    return try {
-        val root = Json.parseToJsonElement(raw) as? JsonObject ?: return emptyMap()
-        val pinsObj = root["pins"] as? JsonObject ?: return emptyMap()
-        val result = LinkedHashMap<String, String>()
-        for ((host, element) in pinsObj) {
-            val ip = (element as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
-            if (!isDomainName(host)) continue
-            val normalizedIp = ip.trim()
-            if (!isIpv4(normalizedIp)) continue
-            result[normalizeHost(host)] = normalizedIp
-        }
-        result
-    } catch (e: Exception) {
-        emptyMap()
+// ---------------------------------------------------------------------------
+// exit-ip-pins.json (v2)
+//   { version: 2, auto: {...}, pins: { host: ip }, items: { host: meta } }
+// The old v1 shape { pins: { host: ip } } is still accepted (items default to manual pins,
+// auto uses defaults). Corrupt / partial data falls back to empty values.
+// ---------------------------------------------------------------------------
+
+private val STORE_JSON = Json {
+    prettyPrint = true
+    encodeDefaults = true
+    explicitNulls = false
+}
+
+private val EXIT_IP_PROBE_STATES = setOf("pending", "ok", "banned", "blocked", "timeout", "failed")
+private val EXIT_IP_PIN_STATUSES = setOf("ok", "no-usable", "error")
+
+private fun JsonObject.stringOrNull(key: String): String? {
+    val element = this[key] as? JsonPrimitive ?: return null
+    return if (element.isString) element.content else null
+}
+
+private fun JsonObject.longOrNull(key: String): Long? {
+    val element = this[key] as? JsonPrimitive ?: return null
+    return element.content.trim().toLongOrNull()
+}
+
+private fun JsonObject.intOrNull(key: String): Int? {
+    val element = this[key] as? JsonPrimitive ?: return null
+    return element.content.trim().toIntOrNull()
+}
+
+private fun JsonObject.boolOrNull(key: String): Boolean? {
+    val element = this[key] as? JsonPrimitive ?: return null
+    return when (element.content.trim().lowercase()) {
+        "true" -> true
+        "false" -> false
+        else -> null
     }
 }
 
-fun saveExitIpPinsToJson(pins: Map<String, String>): String {
-    val clean = LinkedHashMap<String, String>()
-    for ((host, ip) in pins) {
+private fun cleanMetaText(value: String?, limit: Int = 240): String {
+    if (value == null) return ""
+    return value.replace(Regex("\\s+"), " ").trim().take(limit)
+}
+
+private fun cleanMetaTime(value: Long?): Long = if (value == null || value <= 0) 0 else value
+
+private fun cleanMetaDelay(value: Long?): Long? {
+    if (value == null || value < 0) return null
+    return value.coerceAtMost(3_600_000L)
+}
+
+private fun sanitizeExitIpPinMeta(element: JsonElement?): ExitIpPinMeta {
+    val obj = element as? JsonObject ?: return ExitIpPinMeta()
+    val source = if (obj.stringOrNull("source") == "auto") "auto" else "manual"
+    val target = parseExitIpProbeTarget(obj["target"])
+    val node = cleanMetaText(obj.stringOrNull("node"), 120)
+    val delayMs = cleanMetaDelay(obj.longOrNull("delayMs"))
+    val timeoutSeconds = when {
+        obj["timeoutSeconds"] == null -> null
+        else -> clampExitIpTimeout(obj.intOrNull("timeoutSeconds"))
+    }
+    val lastCheckState = obj.stringOrNull("lastCheckState")?.trim()?.lowercase().orEmpty()
+        .takeIf { it in EXIT_IP_PROBE_STATES }.orEmpty()
+    val status = obj.stringOrNull("status")?.trim()?.lowercase().orEmpty()
+        .takeIf { it in EXIT_IP_PIN_STATUSES }.orEmpty()
+    val candidates = ArrayList<String>()
+    val rawCandidates = obj["candidates"] as? JsonArray
+    if (rawCandidates != null) {
+        for (item in rawCandidates) {
+            val ip = (item as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim() ?: continue
+            if (!isIpv4(ip) || candidates.contains(ip)) continue
+            candidates.add(ip)
+            if (candidates.size >= EXIT_IP_MAX_CANDIDATES_STORED) break
+        }
+    }
+    return ExitIpPinMeta(
+        source = source,
+        target = target,
+        node = node,
+        delayMs = delayMs,
+        timeoutSeconds = timeoutSeconds,
+        pinnedAt = cleanMetaTime(obj.longOrNull("pinnedAt")),
+        lastCheckAt = cleanMetaTime(obj.longOrNull("lastCheckAt")),
+        lastCheckState = lastCheckState,
+        lastCheckDetail = cleanMetaText(obj.stringOrNull("lastCheckDetail")),
+        lastSwitchAt = cleanMetaTime(obj.longOrNull("lastSwitchAt")),
+        lastSwitchFrom = cleanMetaText(obj.stringOrNull("lastSwitchFrom"), 64),
+        lastSwitchReason = cleanMetaText(obj.stringOrNull("lastSwitchReason")),
+        lastError = cleanMetaText(obj.stringOrNull("lastError")),
+        status = status,
+        candidates = candidates,
+    )
+}
+
+private fun sanitizeExitIpPinsMap(element: JsonElement?): Map<String, String> {
+    val obj = element as? JsonObject ?: return emptyMap()
+    val result = LinkedHashMap<String, String>()
+    for ((host, value) in obj) {
+        val ip = (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
         if (!isDomainName(host)) continue
         val normalizedIp = ip.trim()
         if (!isIpv4(normalizedIp)) continue
-        clean[normalizeHost(host)] = normalizedIp
+        result[normalizeHost(host)] = normalizedIp
     }
-    val obj = buildJsonObject {
-        put("pins", buildJsonObject {
-            for ((host, ip) in clean) put(host, JsonPrimitive(ip))
-        })
-    }
-    return PRETTY_JSON.encodeToString(JsonObject.serializer(), obj) + "\n"
+    return result
 }
 
-private val PRETTY_JSON = Json { prettyPrint = true }
+private fun parseExitIpAutoSettings(element: JsonElement?): ExitIpAutoSettings {
+    val obj = element as? JsonObject ?: return ExitIpAutoSettings()
+    return ExitIpAutoSettings(
+        enabled = obj.boolOrNull("enabled") == true,
+        intervalMinutes = clampExitIpIntervalMinutes(
+            if (obj["intervalMinutes"] == null) null else obj.intOrNull("intervalMinutes")
+        ),
+        lastRunAt = cleanMetaTime(obj.longOrNull("lastRunAt")),
+        lastResult = cleanMetaText(obj.stringOrNull("lastResult")),
+    )
+}
+
+fun parseExitIpPinStore(raw: String?): ExitIpPinStore {
+    val empty = ExitIpPinStore()
+    if (raw.isNullOrBlank()) return empty
+    return try {
+        val root = Json.parseToJsonElement(raw) as? JsonObject ?: return empty
+        val pins = sanitizeExitIpPinsMap(root["pins"])
+        val rawItems = root["items"] as? JsonObject ?: JsonObject(emptyMap())
+        val items = LinkedHashMap<String, ExitIpPinMeta>()
+        for (host in pins.keys) {
+            items[host] = sanitizeExitIpPinMeta(rawItems[host])
+        }
+        ExitIpPinStore(
+            pins = pins,
+            items = items,
+            auto = parseExitIpAutoSettings(root["auto"]),
+        )
+    } catch (e: Exception) {
+        empty
+    }
+}
+
+fun saveExitIpPinStoreToJson(store: ExitIpPinStore): String {
+    val clean = parseExitIpPinStore(exitIpJson.encodeToString(ExitIpPinStore.serializer(), store))
+    val file = ExitIpPinFile(
+        version = 2,
+        auto = clean.auto,
+        pins = clean.pins,
+        items = clean.items,
+    )
+    return STORE_JSON.encodeToString(ExitIpPinFile.serializer(), file) + "\n"
+}
+
+/** v1 compatibility helpers (pins map only). */
+fun loadExitIpPinsFromJson(raw: String?): Map<String, String> = parseExitIpPinStore(raw).pins
+
+fun saveExitIpPinsToJson(pins: Map<String, String>): String =
+    saveExitIpPinStoreToJson(ExitIpPinStore(pins = pins))
+
+// ---------------------------------------------------------------------------
+// exit-ip-presets.json (custom probe presets)
+//   { version: 1, presets: [ { id, name, url, ... } ] }
+// ---------------------------------------------------------------------------
+
+private val EXIT_IP_PRESET_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
+
+data class NormalizedExitIpPresetFields(
+    val name: String,
+    val url: String,
+    val bannedKeywords: List<String>,
+    val okKeywords: List<String>,
+    val blockedKeywords: List<String>,
+    val okStatuses: List<Int>,
+    val followRedirects: Boolean,
+    val cfChallengeDetection: Boolean,
+)
+
+/** Validates and cleans the user-editable fields of a custom preset. */
+fun normalizeExitIpPresetInput(input: ExitIpPresetInput): NormalizedExitIpPresetFields {
+    val name = input.name.trim().take(60)
+    require(name.isNotEmpty()) { "Preset name is required" }
+    require(isValidHttpUrl(input.url)) { "Preset URL must be an http(s) URL" }
+    return NormalizedExitIpPresetFields(
+        name = name,
+        url = input.url.trim(),
+        bannedKeywords = cleanExitIpKeywords(input.bannedKeywords),
+        okKeywords = cleanExitIpKeywords(input.okKeywords),
+        blockedKeywords = cleanExitIpKeywords(input.blockedKeywords),
+        okStatuses = normalizeExitIpOkStatuses(input.okStatuses),
+        followRedirects = input.followRedirects != false,
+        cfChallengeDetection = input.cfChallengeDetection != false,
+    )
+}
+
+fun createExitIpPresetId(now: Long = System.currentTimeMillis()): String {
+    val alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+    val random = (1..6).map { alphabet.random() }.joinToString("")
+    return "p-${now.toString(36)}-$random"
+}
+
+fun parseExitIpPreset(element: JsonElement?): ExitIpCustomPreset? {
+    val obj = element as? JsonObject ?: return null
+    val id = obj.stringOrNull("id")?.trim().orEmpty()
+    if (!EXIT_IP_PRESET_ID_REGEX.matches(id)) return null
+    val fields = try {
+        normalizeExitIpPresetInput(
+            ExitIpPresetInput(
+                name = obj.stringOrNull("name").orEmpty(),
+                url = obj.stringOrNull("url").orEmpty(),
+                bannedKeywords = (obj["bannedKeywords"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content },
+                okKeywords = (obj["okKeywords"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content },
+                blockedKeywords = (obj["blockedKeywords"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content },
+                okStatuses = (obj["okStatuses"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.toIntOrNull() },
+                followRedirects = obj.boolOrNull("followRedirects") != false,
+                cfChallengeDetection = obj.boolOrNull("cfChallengeDetection") != false,
+            )
+        )
+    } catch (e: Exception) {
+        return null
+    }
+    val createdAt = cleanMetaTime(obj.longOrNull("createdAt"))
+    val updatedAt = cleanMetaTime(obj.longOrNull("updatedAt")).let { if (it == 0L) createdAt else it }
+    return ExitIpCustomPreset(
+        id = id,
+        name = fields.name,
+        url = fields.url,
+        bannedKeywords = fields.bannedKeywords,
+        okKeywords = fields.okKeywords,
+        blockedKeywords = fields.blockedKeywords,
+        okStatuses = fields.okStatuses,
+        followRedirects = fields.followRedirects,
+        cfChallengeDetection = fields.cfChallengeDetection,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+    )
+}
+
+fun parseExitIpPresets(raw: String?): List<ExitIpCustomPreset> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return try {
+        val root = Json.parseToJsonElement(raw)
+        val list = when (root) {
+            is JsonArray -> root
+            is JsonObject -> root["presets"] as? JsonArray ?: JsonArray(emptyList())
+            else -> return emptyList()
+        }
+        val out = ArrayList<ExitIpCustomPreset>()
+        val seen = HashSet<String>()
+        for (item in list) {
+            val preset = parseExitIpPreset(item) ?: continue
+            if (!seen.add(preset.id)) continue
+            out.add(preset)
+            if (out.size >= EXIT_IP_MAX_PRESETS) break
+        }
+        out
+    } catch (e: Exception) {
+        emptyList()
+    }
+}
+
+fun saveExitIpPresetsToJson(presets: List<ExitIpCustomPreset>): String {
+    val clean = presets.filter { EXIT_IP_PRESET_ID_REGEX.matches(it.id) }
+        .filter { runCatching { normalizeExitIpPresetInput(it.toPresetInput()) }.isSuccess }
+        .distinctBy { it.id }
+        .take(EXIT_IP_MAX_PRESETS)
+    val file = ExitIpPresetFile(version = 1, presets = clean)
+    return STORE_JSON.encodeToString(ExitIpPresetFile.serializer(), file) + "\n"
+}
+
+fun ExitIpCustomPreset.toPresetInput(): ExitIpPresetInput = ExitIpPresetInput(
+    id = id,
+    name = name,
+    url = url,
+    bannedKeywords = bannedKeywords,
+    okKeywords = okKeywords,
+    blockedKeywords = blockedKeywords,
+    okStatuses = okStatuses,
+    followRedirects = followRedirects,
+    cfChallengeDetection = cfChallengeDetection,
+)
+
+/** Inserts or updates a preset in the list (pure; persistence is the caller's job). */
+fun upsertExitIpPresetList(
+    presets: List<ExitIpCustomPreset>,
+    input: ExitIpPresetInput,
+    now: Long = System.currentTimeMillis(),
+): Pair<List<ExitIpCustomPreset>, ExitIpCustomPreset> {
+    val fields = normalizeExitIpPresetInput(input)
+    val requestedId = input.id?.trim().orEmpty()
+    val existingIndex = if (requestedId.isNotEmpty()) presets.indexOfFirst { it.id == requestedId } else -1
+    if (existingIndex >= 0) {
+        val existing = presets[existingIndex]
+        val updated = existing.copy(
+            name = fields.name,
+            url = fields.url,
+            bannedKeywords = fields.bannedKeywords,
+            okKeywords = fields.okKeywords,
+            blockedKeywords = fields.blockedKeywords,
+            okStatuses = fields.okStatuses,
+            followRedirects = fields.followRedirects,
+            cfChallengeDetection = fields.cfChallengeDetection,
+            updatedAt = now,
+        )
+        val next = presets.toMutableList().also { it[existingIndex] = updated }
+        return next.toList() to updated
+    }
+    val id = if (EXIT_IP_PRESET_ID_REGEX.matches(requestedId)) requestedId else createExitIpPresetId(now)
+    val created = ExitIpCustomPreset(
+        id = id,
+        name = fields.name,
+        url = fields.url,
+        bannedKeywords = fields.bannedKeywords,
+        okKeywords = fields.okKeywords,
+        blockedKeywords = fields.blockedKeywords,
+        okStatuses = fields.okStatuses,
+        followRedirects = fields.followRedirects,
+        cfChallengeDetection = fields.cfChallengeDetection,
+        createdAt = now,
+        updatedAt = now,
+    )
+    return (presets + created) to created
+}
+
+fun deleteExitIpPresetFromList(presets: List<ExitIpCustomPreset>, id: String): List<ExitIpCustomPreset> =
+    presets.filterNot { it.id == id }
 
 data class ExitIpClassifyResult(
     val state: ExitIpProbeState,
@@ -414,31 +912,39 @@ fun classifyExitIpResponse(
         )
     }
 
-    // 2) blocked: 403 / 429, cf-mitigated: challenge, 503 + cloudflare, challenge page keywords
+    // 2) blocked: 403 / 429, Cloudflare challenge (cf-mitigated / 503+cloudflare / challenge page
+    //    keywords) or custom blocked keywords. Checked before ok because a challenge page can be
+    //    HTTP 200 and still contain the ok keyword (e.g. hanime1's "Just a moment..." page).
     val server = header("server").lowercase()
     val mitigated = header("cf-mitigated").trim().lowercase()
-    val challengeBody = target.blockedKeywords.any { it.isNotEmpty() && lower.contains(it) }
-    val blocked = code == 403 ||
-        code == 429 ||
-        mitigated == "challenge" ||
-        (code == 503 && server.contains("cloudflare")) ||
-        challengeBody
+    val cf = detectExitIpCloudflareChallenge(
+        status = code,
+        server = server,
+        cfMitigated = mitigated,
+        body = text,
+        enabled = target.cfChallengeDetection,
+    )
+    val blockedKeyword = target.blockedKeywords.firstOrNull { it.isNotEmpty() && lower.contains(it) }
+    val blocked = code == 403 || code == 429 || cf.detected || blockedKeyword != null
     if (blocked) {
-        val cfLike = server.contains("cloudflare") ||
-            mitigated == "challenge" ||
-            challengeBody ||
+        // Only used for the error label (not for detection): cf-ray appears on normal CF sites too.
+        val cfLike = cf.detected ||
+            mitigated.contains("challenge") ||
+            server.contains("cloudflare") ||
             header("cf-ray").isNotEmpty()
         return ExitIpClassifyResult(
             ExitIpProbeState.Blocked,
             false,
             status,
-            if (cfLike) "Cloudflare challenge" else "HTTP $code",
-            snippet(text)
+            if (cfLike) "Cloudflare challenge" else if (code != 0) "HTTP $code" else "Blocked",
+            if (cf.detected) snippet("${cf.reason} · $text") else snippet(text)
         )
     }
 
-    // 3) normal page
-    if (code in 200..399 && target.okKeywords.any { it.isNotEmpty() && lower.contains(it) }) {
+    // 3) normal page: acceptable status + ok keywords (empty okKeywords = status only)
+    val keywordOk = target.okKeywords.isEmpty() ||
+        target.okKeywords.any { it.isNotEmpty() && lower.contains(it) }
+    if (exitIpStatusOkForTarget(target, code) && keywordOk) {
         return ExitIpClassifyResult(ExitIpProbeState.Ok, true, status, "", "")
     }
 

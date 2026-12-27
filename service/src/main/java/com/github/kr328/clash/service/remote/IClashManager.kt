@@ -30,4 +30,11 @@ interface IClashManager {
     suspend fun exitIpCancelScan(): String
     suspend fun exitIpPin(request: String): String
     suspend fun exitIpUnpin(request: String): String
+    suspend fun exitIpScanAll(request: String): String
+    suspend fun exitIpCancelAutoScan(): String
+    suspend fun exitIpSetAuto(request: String): String
+    suspend fun exitIpPatrolNow(): String
+    suspend fun exitIpSavePreset(request: String): String
+    suspend fun exitIpDeletePreset(request: String): String
+    suspend fun exitIpInspectTarget(request: String): String
 }

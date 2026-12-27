@@ -523,6 +523,204 @@ Android SDK `platforms;android-35` / `build-tools;35.0.0` / `ndk;29.0.14206865` 
      `update-e2e\shots\03-exitip-pinned-active-after-build3.png`。
   7. 收尾：force-stop、`adb shell sync`、`adb emu kill`；停掉本地 HTTP 服务。
 
+## 签名补强（v1 + v2 + v3）与 CI 校验
+
+背景：真机安装 build.9（fork 签名）报「缺少证书」。协调者实测该 APK `apksigner verify --verbose --print-certs` 为
+`v1=true v2=true v3=false v3.1=false v4=false`（AGP 8.8 默认只给 v1+v2）；`minSdk 21 / targetSdk 35`、
+`application-debuggable=true`。
+
+- `build.gradle.kts` 的 `signingConfigs.create("fork")` 显式启用 `enableV1Signing = true`、`enableV2Signing = true`、
+  `enableV3Signing = true`（`enableV4Signing = false`）；debug 与 release buildType 都用该 signingConfig，因此两者都是
+  v1+v2+v3。保留 v1 兼容老系统。
+- `.github/workflows/android-build.yml` 新增 `Verify APK signature (v1+v2+v3)` 步骤（构建后、生成 release 资产前）：
+  对产出的 universal APK 跑 `apksigner verify --verbose --print-certs`，要求 v1/v2/v3 全部 `true` 且签名证书 SHA-256 等于
+  fork 证书 `36c772b8…3c58cb`，否则 job 失败；校验摘要（`v1=true v2=true v3=true cert_sha256=…`）写进 step summary、
+  `latest-android.json` 的 `signature` 字段与 Release notes。
+- 本地验证（`.\gradlew.bat :app:assembleAlphaDebug -PbuildNumber=10 -x downloadGeoFiles` → EXIT 0）：产出的
+  `mihomoexit-2.11.39-build.10-alpha-universal-debug.apk` `apksigner verify --verbose --print-certs`：
+  `v1=true v2=true v3=true`，证书 `CN=MihomoExit…` / SHA-256 `36c772b820039607f174318197d06211842baeb0383260cbafc7da3ebe3c58cb`。
+- CI：提交 `9a7fd321`（`fix(android): sign APKs with v1+v2+v3 and verify signatures in CI`）→ run `52149872656` success
+  → Release **`android-v2.11.39-build.10`**（`versionCode 211049`、`2.11.39-build.10.Alpha.debug`，APK 150,576,394 字节，
+  SHA-256 `115a8a2389bf7ead7090988ca671fdc962db51ae074c00a7f727581c73a3513d`）。下载 Release 资产用本地 `apksigner` 复验：
+  `v1=true v2=true v3=true`、证书一致；Release notes 含 `Signature (apksigner verify --verbose --print-certs):
+  v1=true v2=true v3=true cert_sha256=36c772b8…3c58cb`。
+- 「缺少证书」可能原因的评估（未拿到用户手机型号/系统版本/原始报错，未定论）：
+  1. **v3 缺失**：已按上面修复并发布 build.10，是最可能的兼容性因素（部分 ROM/安装器对 v1+v2 的校验更严格）；
+  2. 下载被截断 / 文件被聊天软件改名后缀：应用内更新已做 size + SHA-256 校验；手动安装的 APK 可用 `.apk.sha256` 对照；
+  3. `android:debuggable=true`：Release 目前仍是 **debug 变体**（4 ABI universal ~150 MB）。本轮实际评估了 release 变体：
+     - 构建：`:app:assembleAlphaRelease -PbuildNumber=14 -x downloadGeoFiles` 在本机 C 盘空间不足（Go 链接
+       `link.exe: resize output file failed … There is not enough space on the disk`），把 `TMP=TEMP=F:\buildtmp`、
+       `GOCACHE=F:\gocache` 后 `.\gradlew.bat --no-daemon :app:assembleAlphaRelease -PbuildNumber=14 -x downloadGeoFiles` →
+       `BUILD SUCCESSFUL in 16m 38s`；产物 `mihomoexit-2.11.39-build.14-alpha-universal-release.apk` 52,263,786 字节、
+       `versionCode 211053`、`versionName 2.11.39-build.14.Alpha`、非 debuggable，`apksigner` v1/v2/v3 全 true、证书一致。
+     - 运行：`adb install -r` 覆盖安装（同签名，调试版 build.13 的数据保留）能装能启动，主界面/profile 正常，Exit IP 页面也能
+       渲染；但 Exit IP 快照失败：logcat `exit-ip: configMeta decode failed: Serializer for class 'AppCompatHintHelper' is not
+       found`（R8 混淆/裁剪了 kotlinx.serialization 生成的 serializer；`proguard-rules.pro` 没有 kotlinx-serialization 的
+       keep 规则），于是 pins/auto/presets 全部读不出来（页面显示无固定、自动模式关）。
+     - 结论：**release 变体目前不可用**（需要补 kotlinx-serialization 等 R8 keep 规则并重新做一轮完整回归，风险与工作量都不小），
+       本轮**继续发布 debug 变体** + v1+v2+v3；实验后已用本机 debug build.15（211054）覆盖回去（数据完好）。
+       是否做 release 变体待协调者向用户确认手机型号/系统版本/原始报错后再定。
+  4. 下错文件（旧 debug 签名包 / 其它应用）：`.apk.sha256` 与 `latest-android.json` 的 `sha256` 可核对。
+
+## 第二阶段：多站点预设 / Cloudflare 拦截 / 自动固定与定时巡检（Android）
+
+移植自 Windows 版 `09c3988f` + `c34c8377`（`src/shared/exitIp.ts`、`exitIpAuto.ts`、`src/main/exitIp/{probe,presets,pins,service}.ts`、
+`src/renderer/src/pages/exit-ip.tsx`、`docs/exit-ip-picker.md`），语义与判定顺序保持一致。
+
+### 探测目标与预设
+
+- 内置预设（`ExitIpPure.kt`）：`E-Hentai`（原有行为不变：URL `https://e-hentai.org/`、封禁/限流关键词 + 正常关键词
+  `e-hentai`）、`hanime1.me`（`https://hanime1.me/`，正常关键词 `hanime1`，无限流关键词）、`通用 Generic`（默认 URL
+  `https://api.ipify.org?format=json`，只看可接受状态码 + CF 拦截，正常关键词可留空）。
+- **Cloudflare 挑战/拦截检测**（`detectExitIpCloudflareChallenge`，所有目标默认开启、可按目标关闭）：`cf-mitigated` 含
+  `challenge`、HTTP 503 且 `server: cloudflare`、正文含 `just a moment` / `attention required` / `checking your browser` /
+  `verify you are human` / `cf-chl` / `challenge-platform` / `__cf_chl`；**不用** `cf-ray` 或 `server: cloudflare` 单独判定
+  （只用于错误标签）。判定顺序：**banned（限流/封禁）→ blocked（403/429、CF 挑战、自定义拦截关键词）→ ok（可接受状态码且满足
+  正常关键词；空关键词=只看状态码）→ failed**。`followRedirects=false` 时 3xx 不算可用（除非显式写进 `okStatuses`）。
+- 自定义目标：`ExitIpTargetInput` 增加 `id`、`okStatuses`、`followRedirects`、`cfChallengeDetection`；`normalizeExitIpTarget`
+  与 Windows 一致（按 id/URL 识别内置预设、显式覆盖转 custom、custom 缺省关键词字段回落 E-Hentai 默认）。
+- 自定义预设 `exit-ip-presets.json`（`{ version: 1, presets: [...] }`，≤50 条，损坏/旧数据兜底为跳过或空）：
+  名称、URL、正常/封禁/拦截关键词、可接受状态码、跟随重定向、CF 检测；可保存/编辑/删除（名称必填、URL 必须 http(s)）。
+- **快捷生成预设**：输入 URL → `ExitIpProber.inspectUrl` 抓一次响应（内核已加载时走当前内核的本地 HTTP 监听端口，否则直连；
+  最多 3 次重定向，正文上限 64 KB）→ `buildExitIpInspectResult` 识别状态码/标题/CF 标记/候选关键词（JSON/纯文本不猜关键词；
+  拦截页跳过标题关键词并预填拦截标记）→ 预填到可编辑表单并切到「自定义目标」，用户检查后保存为预设。
+
+### 自动扫描全部节点并自动固定
+
+- 「扫描全部节点并自动固定」按当前配置里 `server` 为域名的节点**按域名去重**（`groupExitIpNodesByHost`），逐域名：枚举出口池
+  → 用该域名对应节点克隆候选 IP 并行探测（`workers` 当前值）→ 选**延迟最低且可用**（`ok` + 出口校验一致，
+  `selectBestExitIp`）→ 写入 pin + 元数据（`source=auto`、`target` 快照、`node`、`delayMs`、`timeoutSeconds`、`pinnedAt`、
+  `lastCheck*`、`lastSwitch*`、`candidates`、`status`）。手动固定的域名标 `skipped`（「保留手动固定」）不覆盖。
+- 失败/空池（DNS 无 A 记录等）逐域名记录原因，不创建固定；全部域名完成后只重载内核一次，重载失败回滚整份 store；扫描中可取消，
+  取消时不应用本轮任何新 pin。任务状态在 `ExitIpAutoJob`（按域名展示节点/状态/固定 IP/延迟/探测汇总）。
+- 探测目标沿用页面上当前选择（默认 E-Hentai；大范围扫描建议选「通用」或自定义 ipify 预设，避免对真实站点大量请求）。
+
+### 定时巡检与自动切换
+
+- 自动模式总开关默认关（`auto.enabled`），间隔默认 5 分钟、钳制到 1–60（`clampExitIpIntervalMinutes`）；设置持久化在
+  `exit-ip-pins.json`。开启后按间隔巡检，也可点「立即巡检」（要求自动模式已开启）。
+- 每轮只检查 `source=auto` 的固定项（手动跳过），用该项保存的 `target`/`timeoutSeconds`/`node` 探测当前固定 IP：
+  可用 → keep；不可用 → **复测一次**确认；复测仍不可用 → 依次探测 `candidates` 缓存（排除当前 IP，选最低延迟可用）→
+  仍无 → 重新枚举该域名出口池并探测 → 仍无 → 标 `status=no-usable`、写原因、**保留原 pin** 下轮再试；找到替换 →
+  更新 pin 与 `lastSwitchAt/lastSwitchFrom/lastSwitchReason`，保存后重载内核（Selector 快照恢复、失败回滚）。
+- 决策纯函数 `decideExitIpPatrol`（keep / confirm / switch(rescan) / rescan / no-usable）与 Windows `decideExitIpPatrol` 一致。
+- **Android 调度实现（`ExitIpRuntime` + `ExitIpManager.schedulerLoop`）**：`ExitIpManager` 改为进程级单例（`ExitIpRuntime`，
+  自带 `SupervisorJob + Dispatchers.IO` 作用域），在 UI 绑定（`ClashManager`）或 `TunService`/`ClashService` 启动时创建，
+  并启动调度循环（`ensureScheduler`）。因此：
+  - 巡检只在 `:background` 进程存活时运行：VPN/代理服务运行期间（前台服务保活）会自动按间隔巡检，即使 UI 在后台；
+  - 应用进程被系统回收 / 用户强行停止后不再巡检；下次打开应用或启动 VPN 时从持久化的 `auto.*` 恢复并重新排下一轮
+    （`nextPatrolAt = now + interval`），不会补跑；
+  - `StatusProvider.serviceRunning == false`（VPN/代理未运行、内核未加载）时跳过本轮，等下一轮；
+  - 与单节点扫描/自动扫描互斥（`isScanBusy() || patrolRunning` 时跳过或提示），每次重载仍共用 `ExitIpLoadLock`。
+  - `patrol.running / lastRunAt / lastResult / nextRunAt` 暴露在快照中；UI 在自动模式开启时每 3 秒轮询一次快照以显示定时巡检
+    结果。
+- `ExitIpLoadLock` 互斥与 Selector 快照恢复沿用第一阶段实现；自动/手动 pin 的保存都走 `ExitIpPinsStore.saveStore`。
+
+### 数据文件（v2）
+
+- `files/clash/exit-ip-pins.json`：`{ "version": 2, "auto": { "enabled": false, "intervalMinutes": 5, "lastRunAt": 0,
+  "lastResult": "" }, "pins": { "<域名>": "<IP>" }, "items": { "<域名>": { "source": "auto"|"manual", "target": {...},
+  "node", "delayMs", "timeoutSeconds", "pinnedAt", "lastCheckAt", "lastCheckState", "lastCheckDetail", "lastSwitchAt",
+  "lastSwitchFrom", "lastSwitchReason", "lastError", "status": "ok"|"no-usable"|"error"|"", "candidates": [...] } } }`。
+  旧的 `{ "pins": { ... } }` 仍可读（items 补为 manual，auto 用默认值）；字段非法/损坏逐项清洗或回退。`pins` 映射仍用于合并
+  `hosts`（内核只读 `pins`）。
+- `files/clash/exit-ip-presets.json`：`{ "version": 1, "presets": [{ id, name, url, bannedKeywords, okKeywords,
+  blockedKeywords, okStatuses, followRedirects, cfChallengeDetection, createdAt, updatedAt }] }`。
+
+### 代码 / 接口改动
+
+- 新增 `service/.../exitip/ExitIpAuto.kt`（可用性判定、按延迟排序、`decideExitIpPatrol`、`pickNodeForHost`、
+  `groupExitIpNodesByHost`、`describeExitIpProbeResult`、`summarizeExitIpResults`）、`ExitIpInspect.kt`（HTML 实体/标题提取、
+  候选关键词、`buildExitIpInspectResult`）、`ExitIpRuntime.kt`（进程级 manager + scope）。
+- `ExitIpModels.kt`：`ExitIpProbeTarget` 增加 `okStatuses/followRedirects/cfChallengeDetection`（带默认值，兼容旧 JSON）；
+  `ExitIpTargetInput` 增加 `id/okStatuses/followRedirects/cfChallengeDetection`；新增 `ExitIpAutoJob/DomainResult`、
+  `ExitIpPinMeta`、`ExitIpAutoSettings`、`ExitIpPinStore`、`ExitIpCustomPreset`、`ExitIpPresetInput`、`ExitIpPresetFile`、
+  `ExitIpPinFile`(v2)、`ExitIpAutoView`、`ExitIpPatrolView`、`ExitIpTargetInspectResult`、`ExitIpAutoScanRequest`、
+  `ExitIpSetAutoRequest`、`ExitIpInspectRequest`、`ExitIpPresetDeleteRequest`；`ExitIpPinView` 增加来源/目标/延迟/检查/切换/
+  错误/候选数字段；`ExitIpSnapshot` 增加 `autoJob/presets/auto/patrol`；`ExitIpPinRequest` 增加 `target/delayMs`；
+  `ExitIpResult` 增加 `inspect`。
+- `ExitIpPure.kt`：内置预设（E-Hentai/hanime1/Generic）、CF 检测、`normalizeExitIpTarget`、`classifyExitIpResponse`、
+  `parseExitIpProbeTarget`、pins v2 解析/保存、presets 解析/保存/`upsertExitIpPresetList`/删除；保留 `loadExitIpPinsFromJson` 等旧名。
+- `ExitIpProber.kt`：`probeUrl` 支持 `followRedirects` 与 CF 头；新增 `inspectUrl`（走代理或直连）。
+- `ExitIpPins.kt`：`ExitIpPinsStore` 支持 v2 store（`loadStore/saveStore`，`load()` 仍返回 pins 映射）；新增 `ExitIpPresetsStore`。
+- `ExitIpManager.kt`：新增 `scanAll/cancelAutoScan/setAuto/patrolNow/savePreset/deletePreset/inspect` 与调度循环；
+  `probeHostIps` 抽象出「临时重载+探测+恢复」；`reloadStoreLocked` 做整份 store 回滚；手动 `pin` 记录 target/delayMs/
+  `lastSwitch*`，`unpin` 清 items。
+- `IClashManager.kt` / `ClashManager.kt`：新增 `exitIpScanAll / exitIpCancelAutoScan / exitIpSetAuto / exitIpPatrolNow /
+  exitIpSavePreset / exitIpDeletePreset / exitIpInspectTarget`；`exitIp` 改用 `ExitIpRuntime.manager(context)`。
+- `TunService.kt` / `ClashService.kt`：`onCreate` 调 `ExitIpRuntime.ensureScheduler(this)`。
+- `ExitIpDesign.kt` / `design_exit_ip.xml` / 新增 `item_exit_ip_auto_domain.xml`、`item_exit_ip_pin.xml`（加 `pin_meta`）：
+  目标下拉（E-Hentai / hanime1.me / 通用 / 自定义预设… / 自定义目标…）、目标说明、快捷生成（URL + 「抓取并识别」+ 结果）、
+  可编辑表单（名称/URL/正常·封禁·拦截关键词/状态码/跟随重定向/CF 检测 + 保存/删除预设）、Auto 区（自动模式开关、
+  间隔+保存、扫描全部节点并自动固定、取消、立即巡检、上次/下次巡检、按域名结果列表）、固定项展示来源/目标/延迟/最近检查/
+  切换原因/候选数。新增 `exit_ip_*` 文案（英文默认 + `values-zh` 简体中文）。
+- `ExitIpActivity.kt`：转发新请求；忙（扫描/自动扫描/巡检）时 500 ms 刷新，自动模式开启时每 3 秒刷新一次。
+
+### 单测（JVM，共 84 个，全部通过）
+
+- 原有 42 个（`ExitIpDnsTest` 16、`ExitIpPureTest` 18、`ExitIpProberTest` 8）+ `UpdateLogicTest` 10 = 52。
+- 新增 32 个：`ExitIpAutoTest` 11（可用性、排序/排除/去重延迟相同按 IP、`decideExitIpPatrol` 全部路径：keep/confirm/
+  confirm 恢复/缓存候选切换/重扫/重扫切换/无可用、空缓存 map 语义、`pickNodeForHost`/`groupExitIpNodesByHost`、
+  describe/summarize、间隔钳制、`parseExitIpProbeTarget`）；`ExitIpPresetsPinsTest` 11（v1 pins 兼容、v2 items/auto 解析与
+  清洗/钳制、损坏回退、v2 保存回环、旧 helper、预设解析跳非法/重复/超长、裸数组/损坏兜底、保存回环、upsert 新建/更新保留
+  createdAt、非法输入拒绝、删除）；`ExitIpInspectTest` 10（HTML 实体/标题、JSON 接口不猜词且 cf-ray 不误判、CF 挑战页识别与
+  预填、正常 HTML 关键词与停用词、错误兜底、hanime1/Generic 分类与 CF 规则、关键词大小写/禁用检测开关、okStatuses/
+  followRedirects/自定义 blocked 关键词、显式空关键词列表、内置目标按 id/URL 归一化）。
+
+### 验证记录（2026-12-28，本机 Windows + AVD test35）
+
+- 命令：`.\gradlew.bat --console=plain :service:testAlphaDebugUnitTest :app:testAlphaDebugUnitTest :app:assembleAlphaDebug
+  "-PbuildNumber=13" "-PupdateManifestUrl=http://10.0.2.2:18080/latest-android.json" -x downloadGeoFiles` → EXIT 0，
+  `BUILD SUCCESSFUL`；84 个单测全过（service 74 / app 10；`ExitIpAutoTest` 11、`ExitIpInspectTest` 10、`ExitIpPresetsPinsTest` 11）。
+- AVD 上从第一阶段的 `build.3`（211042）经应用内更新升到本地 `build.11`（211050，fork 签名、v1+v2+v3、本地 manifest）：
+  更新页 → `Download & install`（本地 `serve4.py`，第一次 `Download failed: unexpected end of stream`，`RETRY` 后成功）→
+  系统 `Do you want to update this app?` → `UPDATE` → `Installing…` → `App installed.`；升级后 `versionCode=211050`、
+  `mihomoexit-e2e Activated`、v1 `exit-ip-pins.json` 保留。随后 `adb install -r` 本地 `build.12`（211051，修 UI 初始表单可见性
+  等）与 `build.13`（211052，加自动模式轮询刷新/预设重命名刷新），数据保留。
+- 环境备注：本次 AVD 重启后出现过模拟器网络异常（`eth0`/`wlan0` 无 IP → 更新页 `Failed to connect to /10.0.2.2:18080`），
+  用 `adb shell cmd wifi connect-network AndroidWifi open` 重新连接后恢复；与 App 无关。
+- 预设 / 快捷生成：快捷生成 `https://api.ipify.org?format=json` → `HTTP 200 · - · 2123 ms · via proxy` / `OK (no block
+  detected)`，表单预填 `ipify` + URL、正常关键词为空，目标自动切到「自定义目标」；保存 → `exit-ip-presets.json`
+  （`p-…`，`followRedirects:true`、`cfChallengeDetection:true`）；编辑（改名为 `ipify-v2`、`okStatuses [200]`、
+  `followRedirects:false`）→ `createdAt` 保留、`updatedAt` 变化；删除 → `presets: []`，目标回到 E-Hentai、表单隐藏。
+- 扫全部节点自动固定（预设 ipify-v2）：`Done: 10/10 domains processed, 7 auto-pinned`；10 个域名里 7 个有可用出口
+  （如 hkv6c→172.197.203.152 843ms、jp→20.243.69.220 509ms、sg→48.198.74.46 706ms…），3 个 `usb/hkv6/jpv6` 域名
+  `Error: No exit IP found for this domain (DNS queries returned nothing)`；`exit-ip-pins.json` 变为 v2（`version:2`、
+  `auto`、7 条 `source:auto` 带 `target` 快照、`node`、`delayMs`、`candidates`(2–3)，`status:ok`）；内核重载后选中节点域名
+  `hkv6c…` 显示 `Active · egress 172.197.203.152 · Used by: 🚀 节点选择`。
+- 自动模式 / 定时巡检：开关开启（`auto.enabled=true`）；间隔保存为 1 分钟（`intervalMinutes=1`，`Next patrol` 为 1 分钟后）→
+  定时轮次自动运行：`lastResult = "checked 7 auto pin(s): keep 7, switched 0, no usable 0, errors 0"`，各项 `lastCheckAt` /
+  `lastCheckState=ok` / `lastCheckDetail="ok · HTTP 200 · … ms · egress …"` 更新；页面每 3 秒轮询显示
+  `Last patrol: … / Next patrol: …`。
+- 自动切换：把 `hkv6c……` 的 pin 改为不可用 `192.0.2.123` 后点「立即巡检」：`SSLHandshakeException: connection closed` /
+  超时 → 复测 → 探测 3 个缓存候选 → 切换到 `172.197.201.219`；`lastSwitchFrom=192.0.2.123`、
+  `lastSwitchReason="pinned IP 192.0.2.123 is failed; switching to cached candidate"`、`status=ok`、
+  `lastResult="checked 7 auto pin(s): keep 6, switched 1, no usable 0, errors 0"`；logcat `hot-reloaded core after switching
+  hkv6c…`；重新进页面（VPN 启动后）显示 `Active · egress 172.197.201.219`。
+- 重启持久化：重装/重启进程后 `auto.enabled=true`、`intervalMinutes` 保留（测试期间 1、后改回 5）、7 条 pin 与全部元数据
+  保留，定时巡检继续（`Next patrol` 随时间前进、`keep 7`）。
+- 关闭自动模式：`auto.enabled=false`，页面显示 `Auto mode off. Enable it to run timed patrols on auto-pinned IPs.`；
+  等待 72 秒 `lastRunAt` 未变（定时器已停），pin 保留。
+- 手动固定：单节点扫描（马来-A、目标 ipify-v2）→ `Done: ok 3 · …`；对 `172.197.203.152` 点 `PIN` → item `source:manual`、
+  `delayMs 1357`、`target: ipify-v2 [200]`、`lastSwitchFrom: 172.197.201.219`、`lastCheckDetail:"manual pin"`；页面
+  `Source: Manual · … · Switched 172.197.201.219 → 172.197.203.152: manual pin`、`Active · egress 172.197.203.152`。
+- 手动优先 / 跳过：保持手动固定再点「扫描全部节点并自动固定」→ `Done: 10/10 domains processed, 6 auto-pinned`，该域名行
+  `Manual pin kept: 172.197.203.152 (skipped)`；巡检 `checked 6 auto pin(s): keep 6 …`（手动项未被检查/覆盖）。
+- 取消固定：`UNPIN` 手动项 → 该域名从 pins/items 移除（剩 6 条自动）；`UNPIN ALL` → `pins:{}`、`items:{}`、页面
+  `No exit IP pinned yet.`；随后把目标切到「通用 Generic」再扫全部节点 → `Done: 10/10 domains processed, 7 auto-pinned`
+  （`target.id=generic`、`name=Generic`，如 hkv6c→48.198.72.225 893ms、sg→4.194.42.88 727ms…），巡检 `keep 7`。
+- hanime1 预设（真实站点，**本次 1 次单节点扫描**）：节点 `🇯🇵日本-A(通用)`（池 2 个 IP）、目标 `hanime1.me` →
+  `Done: ok 0 · rate-limited 0 · blocked 2 · timeout 0 · failed 0`；两条均为 `blocked · 518/540 ms · Cloudflare challenge ·
+  Cloudflare challenge page (attention required) · <!DOCTYPE html>…` 且 `✓ egress IP matches`（hanime1 共 2 次请求；
+  **E-Hentai 0 次**）。
+- 节点切换结果隔离（第一阶段行为未回归）：切到 日本-A 后结果显示 `Results are per node. Scan the selected node to see its
+  exit IPs.`。
+- 期间修复：E-Hentai/非自定义目标初始化时表单未隐藏、删除预设按钮可见性、预设重命名后下拉标签不刷新、自动模式开启时
+  页面不刷新定时巡检结果（加 3 秒轮询）、auto scan 完成日志 `done` 计数取错。
+- 未在设备上验证：自动扫描「取消」按钮的端到端（自动扫描 10 个域名约 2 分钟，不易卡点；代码路径与单节点取消同源，
+  `autoCancelRequested` 在域名循环/探测 worker 内检查）、`no-usable` 分支在设备上的展示（巡检切换/无可用逻辑由单测覆盖）、
+  设备直连真实 GitHub 更新源、`hanime1` 的 ok 出口（本例两条均被 CF 拦截，与 Windows 实测一致）。
+
 ## 已知限制
 
 - **扫描会短暂重载内核**：Android 端内核是进程内 `.so`，没有独立临时内核进程，扫描时临时把克隆节点 + mixed listeners 加进
@@ -567,6 +765,27 @@ Android SDK `platforms;android-35` / `build-tools;35.0.0` / `ndk;29.0.14206865` 
   - Release 是 debug 变体（可调试、`versionName` 带 `.Alpha.debug`），体积约 150 MB（4 ABI universal + Go 内核）；没有做
     ABI 分包或 release 签名构建。
   - 取消下载、签名不符分支只做了单测覆盖（状态机），未在设备上端到端触发。
+- **第二阶段（预设 / 自动模式）的限制**：
+  - **调度生命周期**：巡检调度跑在 `:background` 进程（`ExitIpRuntime` 单例 + 协程循环），只在进程存活时运行（VPN/代理服务
+    运行时由前台服务保活；仅打开 UI 时由 `RemoteService` 绑定保活）。应用进程被杀 / 系统回收 / 强行停止后不再巡检；下次
+    打开应用或启动 VPN 时从 `exit-ip-pins.json` 的 `auto.*` 恢复并排下一轮（`now + interval`），不补跑、没有
+    WorkManager/AlarmManager 常驻任务。
+  - VPN/代理服务未运行（`serviceRunning=false`，内核未加载）时跳过巡检轮次；正在扫描/自动扫描/巡检时新任务被拒绝或定时轮次跳过
+    （下一轮再试）。自动扫描结果（按域名的进度列表）只在内存中，进程重启后清空（pin 与元数据已持久化）。
+  - 自动扫描与单节点扫描的探测目标沿用页面当前选择：默认 E-Hentai，若直接点「扫描全部节点并自动固定」会对每个域名候选请求
+    E-Hentai；大范围扫描请先选「通用」或自定义 ipify 预设（本轮 E2E 全部使用 ipify 预设 / Generic，E-Hentai 扫描 0 次）。
+  - 每个候选 IP 每次探测会对目标站点请求 1 次 + `api.ipify.org` 1 次；自动扫描 10 个域名（池 2–3 个）约 2 分钟；巡检每轮对每个
+    自动固定项请求 1 次（失败时 + 复测 + 候选/重扫请求）。真实站点（hanime1 等）只做小规模验证。
+  - 出口池发现只查 IPv4 A 记录（沿用第一阶段）；无 A 记录的域名在自动扫描里标 `Error: No exit IP found…`。CDN 域名池里可能没有
+    「出口校验一致」的 IP，自动扫描不创建固定并记录原因/`no-usable`。
+  - 自动扫描默认 target 与手动 pin 的 target 快照都会存入 `items`；手动 pin 优先（自动扫描跳过、巡检不检查）；取消手动固定后需
+    重新扫描/自动扫描才会恢复自动固定。
+  - 自动模式的通知/后台提示未做（Android 没有常驻通知显示巡检结果；结果在 Exit IP 页面与 `exit-ip-pins.json`）。
+  - 巡检 switch 后重载内核失败会回滚整份 store 并把错误写进 `lastResult`；重载期间现有连接短暂中断（同第一阶段）。
+  - 快捷生成「抓取并识别」：内核已加载时走内核本地 HTTP 监听（当前选中节点）；否则直连（受系统 VPN 影响）。每次点击只抓 1 次
+    （最多 3 次重定向），正文上限 64 KB，不执行 JS，不做浏览器指纹伪装。
+  - 本轮未在设备验证：自动扫描取消按钮的端到端、`no-usable` 分支的设备展示、hanime1 的 ok 出口（实测 2/2 被 CF 拦截）、
+    真机 / arm64、release 变体 APK（见「签名补强」评估）。
 
 ## 收尾 / UAT 交接信息（2026-12-27）
 
@@ -591,13 +810,15 @@ Android SDK `platforms;android-35` / `build-tools;35.0.0` / `ndk;29.0.14206865` 
 - 模拟器：AVD `test35`（Android 15，x86_64，未改动/未删除）。E2E 时以
   `emulator -avd test35 -no-window -no-audio -no-snapshot-save -gpu swiftshader_indirect -memory 2048` 启动，未使用 `adb reverse`
   （模拟器经 `10.0.2.2` 访问主机回环上的临时 HTTP 服务 18080）；收尾时已 `adb emu kill` 正常关机（数据分区保留）。
-  当前 AVD 内的状态（第四轮更新 E2E 收尾，`adb shell sync` 后 `adb emu kill`）：已安装 fork 签名的
-  `2.11.39-build.3.Alpha.debug`（`versionCode=211042`，即第二轮更新 E2E 升上去的本地 build.3，含第四轮修复），已授予
-  「允许安装未知应用」；`mihomoexit-e2e` 订阅处于 Active（`files/imported/345e2d50-…/config.yaml` 6189 字节），
-  `files/clash/exit-ip-pins.json` 保留了两次更新前的固定
-  `{"pins":{"hkv6c.de180997-0810-4174-8f14-eb8d79d47a0c.cbdd6b7e.demo-chat-airport.com":"48.198.72.124"}}`，
-  `files/updates/` 已清空；VPN 已停（force-stop，服务 Stopped），无残留进程；临时 HTTP 服务（18080）与模拟器进程均已停止。
-  注意：AVD 上现在是 fork 签名的 debug APK，若要装 GitHub Release 的资产（同为 fork 签名、更高 versionCode，如 build.8=211047）
-  可直接覆盖安装；若以前装过上游 debug 签名的旧 APK，需要先卸载。
+  当前 AVD 内的状态（第二阶段 E2E 收尾，`adb shell sync` 后 `adb emu kill`）：已安装 fork 签名的本机
+  `2.11.39-build.15.Alpha.debug`（`versionCode=211054`，含第二阶段功能与日志修复；期间装过 release 实验包 build.14 再用
+  debug build.15 覆盖回来，数据保留），已授予「允许安装未知应用」；`mihomoexit-e2e` 订阅处于 Active
+  （`files/imported/345e2d50-…/config.yaml` 6189 字节）；`files/clash/exit-ip-pins.json` 为 v2：`auto.enabled=true`、
+  `intervalMinutes=5`、7 条 `source:auto`（target generic、带 candidates/延迟/最近检查），pins：`hkv6c→48.198.72.225`、
+  `usa→20.230.246.46`、`hk→52.229.172.124`、`jp→20.243.69.220`、`sg→4.194.42.88`、`kr→20.194.4.73`、`jpa→20.27.64.196`；
+  `files/clash/exit-ip-presets.json` 为空（测试预设已删除）；`files/updates/` 为空；VPN 已停（force-stop，服务 Stopped），
+  无残留进程；临时 HTTP 服务（18080，`serve4.py`）与模拟器进程均已停止。注意：AVD 上现在是 fork 签名的 debug APK，若要装
+  GitHub Release 的资产（同为 fork 签名、更高 versionCode）可直接覆盖安装；若以前装过上游 debug 签名的旧 APK，需要先卸载。
+  自动模式开着的，启动 VPN 后会每 5 分钟巡检一次（不需要可先在 Exit IP 页把开关关掉）。
 - 注意：不同启动方式下 `BaseActivity` 的 insets 会让页面整体上下偏移约 70px（Save 按钮约在 y=212 或 y=142），UAT 请按实际
   界面位置点击，不要依赖固定坐标。
