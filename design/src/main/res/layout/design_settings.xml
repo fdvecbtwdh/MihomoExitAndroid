@@ -63,6 +63,13 @@
                     app:icon="@drawable/ic_baseline_swap_vertical_circle"
                     app:text="@string/exit_ip_title" />
 
+                <com.github.kr328.clash.design.view.ActionLabel
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:onClick="@{() -> self.request(Request.StartUpdate)}"
+                    app:icon="@drawable/ic_baseline_update"
+                    app:text="@string/update_title" />
+
             </LinearLayout>
         </com.github.kr328.clash.design.view.ObservableScrollView>
 

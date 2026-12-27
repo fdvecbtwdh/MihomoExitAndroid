@@ -78,6 +78,17 @@ class UiStore(context: Context) {
         defaultValue = false,
     )
 
+    // In-app auto update: check for a new release on app startup (default enabled).
+    var autoCheckUpdate: Boolean by store.boolean(
+        key = "auto_check_update",
+        defaultValue = true,
+    )
+
+    var autoCheckUpdateLast: Long by store.long(
+        key = "auto_check_update_last",
+        defaultValue = 0L,
+    )
+
     companion object {
         private const val PREFERENCE_NAME = "ui"
 

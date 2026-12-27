@@ -22,14 +22,42 @@ import com.github.kr328.clash.util.stopClashService
 import com.github.kr328.clash.util.withClash
 import com.github.kr328.clash.util.withProfile
 import com.github.kr328.clash.core.bridge.*
+import com.github.kr328.clash.update.UpdateCenter
+import com.github.kr328.clash.update.UpdateManifest
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 import com.github.kr328.clash.design.R as DesignR
 
 class MainActivity : BaseActivity<MainDesign>() {
+    private var autoUpdateChecked = false
+
+    private suspend fun autoCheckForUpdates() {
+        val manifest = try {
+            UpdateCenter.autoCheckIfDue(applicationContext)
+        } catch (e: Exception) {
+            null
+        } ?: return
+        withContext(Dispatchers.Main) {
+            if (isFinishing || isDestroyed) return@withContext
+            val notes = manifest.changelog.trim()
+                .ifBlank { getString(DesignR.string.update_notes_empty) }
+                .take(1200)
+            MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle(getString(DesignR.string.update_available_title, manifest.versionName))
+                .setMessage(notes)
+                .setPositiveButton(DesignR.string.update_go) { _, _ ->
+                    startActivity(UpdateActivity::class.intent)
+                }
+                .setNegativeButton(DesignR.string.update_later, null)
+                .show()
+        }
+    }
+
     override suspend fun main() {
         val design = MainDesign(this)
 
@@ -43,7 +71,13 @@ class MainActivity : BaseActivity<MainDesign>() {
             select<Unit> {
                 events.onReceive {
                     when (it) {
-                        Event.ActivityStart,
+                        Event.ActivityStart -> {
+                            design.fetch()
+                            if (!autoUpdateChecked) {
+                                autoUpdateChecked = true
+                                launch { autoCheckForUpdates() }
+                            }
+                        }
                         Event.ServiceRecreated,
                         Event.ClashStop, Event.ClashStart,
                         Event.ProfileLoaded, Event.ProfileChanged -> design.fetch()

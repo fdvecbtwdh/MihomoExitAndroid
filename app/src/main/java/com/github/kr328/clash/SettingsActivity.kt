@@ -28,6 +28,8 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
                             startActivity(MetaFeatureSettingsActivity::class.intent)
                         SettingsDesign.Request.StartExitIp ->
                             startActivity(ExitIpActivity::class.intent)
+                        SettingsDesign.Request.StartUpdate ->
+                            startActivity(UpdateActivity::class.intent)
                     }
                 }
             }

@@ -423,4 +423,42 @@
     <string name="exit_ip_pin_used_by">Used by: %1$s</string>
     <string name="exit_ip_request_failed">Operation failed</string>
     <string name="exit_ip_invalid_url">Please enter a valid http(s) URL for the custom target</string>
+
+    <!-- In-app update (MihomoExit fork) -->
+    <string name="update_title">Check for updates</string>
+    <string name="update_current_version">Current version: %1$s</string>
+    <string name="update_latest_version">Latest version: %1$s</string>
+    <string name="update_latest_version_unknown">Latest version: —</string>
+    <string name="update_changelog_title">What\'s new</string>
+    <string name="update_status_idle">Not checked yet</string>
+    <string name="update_status_checking">Checking for updates…</string>
+    <string name="update_status_up_to_date">You are on the latest version</string>
+    <string name="update_status_available">New version %1$s is available</string>
+    <string name="update_status_downloading">Downloading… %1$d%%</string>
+    <string name="update_status_downloading_unknown">Downloading…</string>
+    <string name="update_status_verifying">Verifying SHA-256…</string>
+    <string name="update_status_ready">Downloaded and verified. Confirm the update in the system installer.</string>
+    <string name="update_status_needs_permission">Allow "Install unknown apps" for MihomoExit, then come back to continue.</string>
+    <string name="update_status_cancelled">Update cancelled</string>
+    <string name="update_status_failed_network">Update check failed: network error (%1$s)</string>
+    <string name="update_status_failed_parse">Update check failed: invalid update info (%1$s)</string>
+    <string name="update_status_failed_download">Download failed: %1$s</string>
+    <string name="update_status_failed_size">Download incomplete: file size mismatch</string>
+    <string name="update_status_failed_checksum">SHA-256 verification failed; the downloaded file was discarded</string>
+    <string name="update_status_failed_signature">Signature mismatch: the package was signed with a different key, install refused</string>
+    <string name="update_status_failed_permission">Install permission was not granted</string>
+    <string name="update_status_failed_launch">Could not open the system installer: %1$s</string>
+    <string name="update_status_failed_storage">Storage error: %1$s</string>
+    <string name="update_status_failed_unsupported">This update requires a newer Android version (%1$s)</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_download">Download &amp; install</string>
+    <string name="update_retry">Retry</string>
+    <string name="update_install">Install</string>
+    <string name="update_open_permission">Allow installation</string>
+    <string name="update_cancel">Cancel</string>
+    <string name="update_auto_check">Check for updates on startup</string>
+    <string name="update_notes_empty">No release notes provided.</string>
+    <string name="update_available_title">Update available: %1$s</string>
+    <string name="update_go">Update</string>
+    <string name="update_later">Later</string>
 </resources>

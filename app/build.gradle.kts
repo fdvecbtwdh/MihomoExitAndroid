@@ -5,6 +5,7 @@ import java.nio.file.StandardCopyOption
 plugins {
     kotlin("android")
     kotlin("kapt")
+    id("kotlinx-serialization")
     id("com.android.application")
 }
 
@@ -27,6 +28,8 @@ dependencies {
     implementation(libs.google.material)
     implementation(libs.quickie.bundled)
     implementation(libs.androidx.activity.ktx)
+
+    testImplementation("junit:junit:4.13.2")
 }
 
 tasks.getByName("clean", type = Delete::class) {

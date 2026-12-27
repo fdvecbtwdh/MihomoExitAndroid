@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Verified update APKs downloaded into filesDir/updates (see UpdateCenter). -->
+    <files-path
+        name="updates"
+        path="updates/" />
+</paths>
