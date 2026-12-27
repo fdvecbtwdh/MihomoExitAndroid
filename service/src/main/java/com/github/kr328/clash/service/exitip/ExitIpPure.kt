@@ -201,14 +201,10 @@ private fun hasExplicitTargetOverrides(input: ExitIpTargetInput): Boolean =
  */
 fun normalizeExitIpTarget(input: ExitIpTargetInput?): ExitIpProbeTarget {
     val id = input?.id?.trim()?.lowercase().orEmpty()
-    if (input != null && id == EXIT_IP_EHENTAI_TARGET.id && !hasExplicitTargetOverrides(input) &&
-        (input.url.isBlank() || input.url.trim() == EXIT_IP_EHENTAI_TARGET.url)
-    ) {
+    if (input != null && id == EXIT_IP_EHENTAI_TARGET.id && !hasExplicitTargetOverrides(input)) {
         return cloneExitIpTarget(EXIT_IP_EHENTAI_TARGET)
     }
-    if (input != null && id == EXIT_IP_HANIME1_TARGET.id && !hasExplicitTargetOverrides(input) &&
-        (input.url.isBlank() || input.url.trim() == EXIT_IP_HANIME1_TARGET.url)
-    ) {
+    if (input != null && id == EXIT_IP_HANIME1_TARGET.id && !hasExplicitTargetOverrides(input)) {
         return cloneExitIpTarget(EXIT_IP_HANIME1_TARGET)
     }
     if (input != null && id == EXIT_IP_GENERIC_TARGET.id) {

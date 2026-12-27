@@ -87,6 +87,9 @@ jobs:
         run: ./gradlew --no-daemon :app:assembleAlphaDebug -PbuildNumber=${BUILD_NUMBER}
 
       - name: Verify APK signature (v1+v2+v3)
+        # Only push builds are fork-signed; PR builds use the default debug keystore (see the
+        # Decode signing keystore step) and therefore skip the fork-signature verification.
+        if: github.event_name == 'push'
         run: |
           set -euo pipefail
           APK=$(ls app/build/outputs/apk/alpha/debug/*-universal-*.apk | head -n 1)
@@ -122,6 +125,7 @@ jobs:
 
       - name: Prepare release assets and update manifest
         id: release_meta
+        if: github.event_name == 'push'
         run: |
           set -euo pipefail
           SIGNATURE_SUMMARY=$(cat signature-summary.txt)
@@ -209,7 +213,7 @@ jobs:
           ls -l release-assets
 
       - name: Upload workflow artifact
-        if: success()
+        if: github.event_name == 'push' && success()
         uses: actions/upload-artifact@v7
         with:
           name: mihomoexit-android-${{ steps.release_meta.outputs.tag_safe || github.run_number }}

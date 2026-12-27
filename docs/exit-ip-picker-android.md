@@ -720,6 +720,15 @@ Android SDK `platforms;android-35` / `build-tools;35.0.0` / `ndk;29.0.14206865` 
 - 未在设备上验证：自动扫描「取消」按钮的端到端（自动扫描 10 个域名约 2 分钟，不易卡点；代码路径与单节点取消同源，
   `autoCancelRequested` 在域名循环/探测 worker 内检查）、`no-usable` 分支在设备上的展示（巡检切换/无可用逻辑由单测覆盖）、
   设备直连真实 GitHub 更新源、`hanime1` 的 ok 出口（本例两条均被 CF 拦截，与 Windows 实测一致）。
+- CI 发布：提交 `8207d496`（第二阶段功能 + 文档）→ run `52163836001` success → Release **`android-v2.11.39-build.11`**
+  （`versionCode 211050`、`2.11.39-build.11.Alpha.debug`，APK 150,756,693 字节，`sha256 fbce7acd…030f48`，
+  `apksigner` `v1=true v2=true v3=true`，3 资产齐全、非 prerelease、`Latest`）。
+- 独立审查（reviewer-alt）意见及处理：① CI 的签名校验/资产生成/artifact 上传步骤原本无条件运行，PR（无 fork keystore、未生
+  成 `signature-summary.txt`）会失败 → 三步都加 `if: github.event_name == 'push'`（PR 只跑单测 + 构建）；② `normalizeExitIpTarget`
+  的 e-hentai/hanime1 分支多了一处 URL 匹配条件，与 Windows（按 id + 无显式覆盖即用内置预设）不一致 → 去掉该条件并补单测；
+  ③ README 里 pins 文件格式（v1）与探测目标列表（缺 hanime1/Generic/预设）过期 → 已更新为 v2 + 三种内置预设与自定义预设。
+  另在自审中修掉两处定时任务竞态：扫描/巡检写回 store 时不再用开始时读到的 auto 设置覆盖运行期间被 `setAuto` 改过的
+  enabled/intervalMinutes（改为写回前重新读取）。
 
 ## 已知限制
 
@@ -757,8 +766,8 @@ Android SDK `platforms;android-35` / `build-tools;35.0.0` / `ndk;29.0.14206865` 
     经模拟器 SLIRP 转发偶发客户端提前 EOF（`Download failed: unexpected end of stream`，重试或给测试服务加关闭延迟后成功，见
     上文排查）；失败时无残留、可重试。未在真机 / 真实 GitHub CDN 上验证下载稳定性，也未实现自动重试。
   - `RETRY` 复用已取得的 manifest（不重新拉取）；manifest 本身被替换/修正后需先点 `CHECK FOR UPDATES`。
-  - PR / `workflow_dispatch` 构建不用 fork 签名（secrets 不可用），回退默认 debug 签名；Release 只在 push 时发布，且始终用 fork
-    签名。
+  - PR / `workflow_dispatch` 构建不用 fork 签名（secrets 不可用），回退默认 debug 签名（只跑单测 + 构建 APK）；
+    keystore 解码、apksigner 签名校验（v1+v2+v3 + 证书）、release 资产生成/上传与 Release 发布都只在 push 时运行。
   - 本机直连 `github.com` 超时（需 `http://127.0.0.1:7890` 代理），因此设备 E2E 用本地 HTTP 更新源覆盖
     `UPDATE_MANIFEST_URL`；默认 GitHub `releases/latest/download/latest-android.json` 在设备上的完整链路未在模拟器上实测
     （Release 侧的资产/JSON/`latest` 标记用 GitHub API 与本机代理校验）。

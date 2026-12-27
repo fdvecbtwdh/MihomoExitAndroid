@@ -13,7 +13,9 @@ fork，在保持上游原有功能不变的前提下新增「出口 IP 选择」
 
 - 设置页（Settings）新增「出口 IP / Exit IP」入口，打开新页面：
   - 节点下拉（`server` 为域名的节点优先；IP 节点提示无出口池；默认选中主策略组当前选中的节点）
-  - 探测目标：E-Hentai（默认）或自定义 URL（URL、封禁/限流关键词、正常页面关键词）
+  - 探测目标：内置 `E-Hentai`（默认）、`hanime1.me`、`通用 Generic`（状态码 + CF 拦截检测）；自定义预设（URL、
+    正常/封禁/拦截关键词、可接受状态码、是否跟随重定向、Cloudflare 挑战检测开关；保存/编辑/删除）与「快捷生成预设」
+    （抓一次 URL 自动识别并预填，见下文第二阶段）
   - 超时 3–30 秒（默认 8）、并发 1–16（默认 8）
   - 扫描 / 取消、进度与结果汇总
   - 结果表：出口 IP / 出口校验（ipify 实际出口对比）/ 延迟 / 探测结果（可用、被限流、被拦截、超时、不通）/ 固定；
@@ -23,9 +25,12 @@ fork，在保持上游原有功能不变的前提下新增「出口 IP 选择」
 - 出口池发现：DoH（dns.alidns.com）找权威 NS 的 IP → 直接向 NS 的 53 端口发 UDP DNS 查询收集池 → 不足时 DoH 递归补充。
 - 并行探测：临时把「只改 name/server 的克隆节点 + 本地 mixed 监听端口（proxy=克隆名）」注入当前内核配置，经各端口请求目标站点并
   用 `api.ipify.org` 校验出口 IP；判定顺序 `banned → blocked → ok → failed / timeout`。
-- 固定：`filesDir/clash/exit-ip-pins.json` 保存 `{ "<节点域名>": "<IP>" }`；每次加载配置（订阅更新 / 覆写变更 / 重启 / 扫描恢复）
-  都会合并进运行时 `hosts`（保留配置里已有的其它条目，pin 优先）；固定/取消固定后重载内核，重载前快照各 Selector 组选中节点，
-  重载后只恢复变化过的组，失败回滚 pin。
+- 固定：`filesDir/clash/exit-ip-pins.json` 保存固定记录——v2 格式 `{ version: 2, auto: { enabled, intervalMinutes,
+  lastRunAt, lastResult }, pins: { "<节点域名>": "<IP>" }, items: { "<域名>": { source: "auto"|"manual", target, node,
+  delayMs, timeoutSeconds, pinnedAt, lastCheck*, lastSwitch*, lastError, status, candidates } } }`（兼容旧 v1
+  `{ "pins": { "<节点域名>": "<IP>" } }`，旧数据按手动固定处理）；每次加载配置（订阅更新 / 覆写变更 / 重启 / 扫描恢复）
+  都会把 `pins` 合并进运行时 `hosts`（保留配置里已有的其它条目，pin 优先）；固定/取消固定后重载内核，重载前快照各 Selector 组
+  选中节点，重载后只恢复变化过的组，失败回滚整份记录。
 - 生效状态：仅当某个策略组当前解析到的节点 `server` 是该固定域名时，才经内核本地 HTTP 监听端口请求 `api.ipify.org` 与固定 IP
   比对（10 秒缓存），否则显示「未校验」。
 - 身份：`applicationId` 改为 `org.mihomoexit.android`（去掉 alpha/meta 的 `.alpha`/`.meta` 后缀）、应用名改为 `MihomoExit`；
@@ -250,8 +255,8 @@ size/minSdk 等）、按 versionCode 比较、APK URL 兜底推断、SHA-256、�
   `android-v2.11.39-build.5` 但校验步骤报错（`isLatest` 字段），修复 `bbc4b074` 后 run `52120608707`（首跑遇
   `raw.githubusercontent.com` 503 瞬时失败，`gh run rerun --failed` 后 success）发布 `android-v2.11.39-build.6`
   （`versionCode 211045`）；docs 提交 run `52122264183` → `android-v2.11.39-build.7`（211046）；第四轮修复 run `52123723826`
-  → `android-v2.11.39-build.8`（211047，`latest` 指向它；旧 release 保留、tag 不冲突）。PR/`workflow_dispatch` 只构建上传
-  artifact（无 fork 签名、不发 Release）。
+  → `android-v2.11.39-build.8`（211047，`latest` 指向它；旧 release 保留、tag 不冲突）。PR/`workflow_dispatch` 只跑单测 +
+  构建 APK（无 fork 签名、不做签名校验/不生成资产/不发 Release）。
 - **应用内更新的限制**：安装必须由用户在系统确认框点「更新」（Android 不允许应用静默安装），Android 8+ 首次还要在系统设置页
   允许「来自此来源的应用」；换签名（上游 debug 签名 ↔ fork 签名）需卸载重装并清数据。`latest-android.json`/APK 默认从 GitHub
   Release 下载（VPN 开启时经内核 TUN 转发）。本地测试服务在 62 MB `sendall` 后立刻关闭连接时，经模拟器 SLIRP 偶发

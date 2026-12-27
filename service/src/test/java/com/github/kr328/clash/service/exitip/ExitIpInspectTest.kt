@@ -248,6 +248,15 @@ class ExitIpInspectTest {
             EXIT_IP_HANIME1_TARGET,
             normalizeExitIpTarget(ExitIpTargetInput(url = EXIT_IP_HANIME1_TARGET.url))
         )
+        // Builtin ids win over a mismatched URL when no explicit overrides are given (same as Windows).
+        assertEquals(
+            EXIT_IP_EHENTAI_TARGET,
+            normalizeExitIpTarget(ExitIpTargetInput(id = "e-hentai", url = "https://example.com/"))
+        )
+        assertEquals(
+            EXIT_IP_HANIME1_TARGET,
+            normalizeExitIpTarget(ExitIpTargetInput(id = "hanime1", url = "https://example.com/"))
+        )
         val generic = normalizeExitIpTarget(
             ExitIpTargetInput(id = "generic", url = "", name = "My generic", okStatuses = listOf(200))
         )
