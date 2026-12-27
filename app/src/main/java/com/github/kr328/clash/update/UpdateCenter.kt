@@ -83,12 +83,16 @@ object UpdateCenter {
     fun resolveApkUrl(manifest: UpdateManifest): String =
         UpdateLogic.resolveApkUrl(BuildConfig.UPDATE_MANIFEST_URL, manifest)
 
-    /** Checks the manifest; returns the manifest when a newer versionCode is available. */
-    suspend fun checkNow(context: Context): UpdateManifest? {
+    /**
+     * Checks the manifest; returns the manifest when a newer versionCode is available.
+     * Always runs the network/disk work on Dispatchers.IO so callers on the main thread
+     * (startup auto-check) do not hit NetworkOnMainThreadException.
+     */
+    suspend fun checkNow(context: Context): UpdateManifest? = withContext(Dispatchers.IO) {
         init(context)
         val ctx = requireContext()
         _state.update { reduceUpdateState(it, UpdateEvent.CheckStarted) }
-        return try {
+        try {
             val body = httpGetText(manifestUrl())
             val manifest = UpdateManifestParser.parse(body)
             val (currentCode, _) = readInstalledVersion(ctx)
@@ -102,7 +106,7 @@ object UpdateCenter {
                         )
                     )
                 }
-                return null
+                return@withContext null
             }
             if (UpdateLogic.isUpdateAvailable(currentCode, manifest)) {
                 _state.update {

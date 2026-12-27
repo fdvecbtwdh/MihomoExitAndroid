@@ -188,7 +188,13 @@ jobs:
           else
             gh release create "$TAG" release-assets/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TITLE" --notes-file release-notes.md --latest
           fi
-          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json tagName,isLatest,url,assets
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets
+          LATEST_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          echo "latest release tag: $LATEST_TAG"
+          if [ "$LATEST_TAG" != "$TAG" ]; then
+            echo "::error::latest release is $LATEST_TAG, expected $TAG"
+            exit 1
+          fi
 
       - name: Clean up keystore
         if: always()
