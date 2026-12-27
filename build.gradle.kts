@@ -249,6 +249,13 @@ subprojects {
                     storePassword = forkSigning.getProperty("storePassword")
                     keyAlias = forkSigning.getProperty("alias")
                     keyPassword = forkSigning.getProperty("keyPassword")
+                    // MihomoExit: AGP defaults to v1+v2 only. Some devices/ROMs reject APKs that
+                    // lack an APK Signature Scheme v3 block ("missing certificate"), so sign with
+                    // v1 (older Android) + v2 + v3 explicitly. Verified in CI with apksigner.
+                    enableV1Signing = true
+                    enableV2Signing = true
+                    enableV3Signing = true
+                    enableV4Signing = false
                 }
             }
         }

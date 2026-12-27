@@ -86,10 +86,46 @@ jobs:
           MIHOMOEXIT_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew --no-daemon :app:assembleAlphaDebug -PbuildNumber=${BUILD_NUMBER}
 
+      - name: Verify APK signature (v1+v2+v3)
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/alpha/debug/*-universal-*.apk | head -n 1)
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" verify --verbose --print-certs "$APK" > apksigner-verify.txt 2>&1 || {
+            cat apksigner-verify.txt
+            echo "::error::apksigner verify failed"
+            exit 1
+          }
+          cat apksigner-verify.txt
+          scheme_verified() {
+            grep "Verified using $1 scheme" apksigner-verify.txt | head -n 1 | grep -q ": true"
+          }
+          V1=false
+          if scheme_verified v1; then V1=true; fi
+          V2=false
+          if scheme_verified v2; then V2=true; fi
+          V3=false
+          if scheme_verified v3; then V3=true; fi
+          CERT_SHA256=$(sed -n 's/.*Signer #1 certificate SHA-256 digest: \(.*\)/\1/p' apksigner-verify.txt | head -n 1)
+          SUMMARY="v1=$V1 v2=$V2 v3=$V3 cert_sha256=$CERT_SHA256"
+          echo "apksigner: $SUMMARY"
+          echo "**apksigner:** \`$SUMMARY\`" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$SUMMARY" > signature-summary.txt
+          if [ "$V1" != "true" ] || [ "$V2" != "true" ] || [ "$V3" != "true" ]; then
+            echo "::error::APK signature schemes must all be true (v1=$V1 v2=$V2 v3=$V3)"
+            exit 1
+          fi
+          if [ "$CERT_SHA256" != "36c772b820039607f174318197d06211842baeb0383260cbafc7da3ebe3c58cb" ]; then
+            echo "::error::unexpected signing certificate SHA-256: $CERT_SHA256"
+            exit 1
+          fi
+
       - name: Prepare release assets and update manifest
         id: release_meta
         run: |
           set -euo pipefail
+          SIGNATURE_SUMMARY=$(cat signature-summary.txt)
+          export SIGNATURE_SUMMARY
           APK=$(ls app/build/outputs/apk/alpha/debug/*-universal-*.apk | head -n 1)
           echo "universal apk: $APK"
           AAPT2="$ANDROID_HOME/build-tools/35.0.0/aapt2"
@@ -135,6 +171,7 @@ jobs:
               "commit": env["GITHUB_SHA"],
               "runUrl": env["RUN_URL"],
               "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "signature": env.get("SIGNATURE_SUMMARY", ""),
               "changelog": changelog,
           }
           with open("release-assets/latest-android.json", "w", encoding="utf-8") as f:
@@ -147,6 +184,7 @@ jobs:
           - minSdk: {env['MIN_SDK']}
           - APK: `{env['APK_NAME']}` ({env['SIZE']} bytes)
           - SHA-256: `{env['SHA256']}`
+          - Signature (`apksigner verify --verbose --print-certs`): `{env.get('SIGNATURE_SUMMARY', '')}`
           - Commit: {env['GITHUB_SHA']}
           - Workflow run: {env['RUN_URL']}
 
