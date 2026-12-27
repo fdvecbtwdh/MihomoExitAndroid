@@ -91,10 +91,94 @@ CMFA 的内核是编译进 `libclash.so` 的 Go 进程内隧道（运行在 `:ba
   请求与响应都是 JSON 字符串（`ExitIpResult{ok,error,snapshot}`），避免为复杂类型生成 Parcelable。
 - 遇到 X25519/age、profile 导入流程、订阅更新等上游逻辑未改动。
 
+## 应用内自动更新（Android）
+
+与 Windows 版同源的「内置自动更新」：启动自动检查（可关）、设置页手动「检查更新」、按递增 `versionCode` 比较、
+下载 APK、校验 SHA-256、经系统安装确认升级；CI 发布的 GitHub Release 作为更新源。
+
+### 版本规则（单调递增 versionCode）
+
+- `baseVersionName = "2.11.39"`、`baseVersionCode = 211039`（`build.gradle.kts`）。
+- `buildNumber`：`-PbuildNumber=<n>` → `local.properties` 的 `build.number` → `0`。
+- `versionCode = 211039 + buildNumber`；`versionName = 2.11.39-build.<n>`（n>0 时，否则 `2.11.39`）。
+  alpha debug 变体 AGP 还会追加 `.Alpha.debug`，即实际 `versionName` 形如 `2.11.39-build.2.Alpha.debug`；
+  归档基础名改为 `mihomoexit-<versionName>`（产物 `mihomoexit-2.11.39-build.2-alpha-universal-debug.apk`）。
+- CI 传 `-PbuildNumber=${github.run_number}`（每次 push 新 run 递增），并在构建后用 `aapt2 dump badging` 取实际的
+  `versionCode`，断言等于 `211039 + build_number`，不等则失败。本地开发不传 `buildNumber` 时是 `211039` / `2.11.39.Alpha.debug`。
+
+### 更新 manifest（`latest-android.json`）
+
+- 默认 URL：`https://github.com/fdvecbtwdh/MihomoExitAndroid/releases/latest/download/latest-android.json`
+  （app 内 `BuildConfig.UPDATE_MANIFEST_URL`）。可用 `-PupdateManifestUrl=<url>` 或 `local.properties` 的
+  `update.manifest.url=<url>` 覆盖（E2E 用 `http://10.0.2.2:18080/latest-android.json`；`network_security_config.xml`
+  仅对 `10.0.2.2`/`127.0.0.1`/`localhost` 放开 cleartext）。
+- 字段（`UpdateManifest.kt`）：`versionCode`(必填,>0)、`versionName`(非空)、`apk`(必填,`^[A-Za-z0-9._-]+\.apk$` 且不含
+  `..`、不以 `.` 开头)、`sha256`(必填,64 位 hex，统一小写)、`size`(≥0，0 表示不校验大小)、`minSdk`(>0，高于系统则提示
+  不支持)、`apkUrl`(http/https 或留空；留空时按 manifest URL 同目录 + `apk` 推断)、`changelog`/`commit`/`runUrl`/
+  `publishedAt`/`tag`/`baseVersionName`/`buildNumber`（可选，未知字段忽略）。
+- 比较只看 `versionCode`：`manifest.versionCode > 当前已安装 versionCode` 才提示有更新（`UpdateLogic.isUpdateAvailable`）。
+
+### 流程与状态机（`UpdateLogic.kt` 的 `UpdateState`/`reduceUpdateState` + `UpdateCenter.kt`）
+
+- 状态：`Idle → Checking → Available / UpToDate / Failed`；`Available → Downloading(progress 0..100) → Verifying →
+  ReadyToInstall → NeedsPermission → ReadyToInstall`（安装器拉起）或 `Failed`；下载中可 `Cancelled` 回到 `Available`。
+- 检查：`UpdateCenter.checkNow` 始终在 `Dispatchers.IO` 跑（启动自动检查从主线程调用也不会 `NetworkOnMainThreadException`；
+  这是 E2E 中实际抓到并修掉的 bug），15s 连接 / 30s 读取超时，manifest 上限 256 KB。
+- 启动自动检查：`MainActivity` 收到 `Event.ActivityStart` 后调用 `UpdateCenter.autoCheckIfDue`——受
+  `UiStore.autoCheckUpdate`（设置页开关，**默认开**）控制，30 分钟内不重复检查（`auto_check_update_last`），有更新时弹
+  `MaterialAlertDialog`（标题 `Update available: <versionName>`、正文 changelog 前 1200 字、按钮 `UPDATE`/`LATER`）。
+- 下载：`filesDir/updates/<apk>.part` 边下边写（64 KB 缓冲，按 `manifest.size` 报进度），完成后校验
+  `size`（若声明）+ SHA-256；**任何校验失败/异常/取消都删除 `.part`**，通过后才 `rename` 为 `<apk>`；不完整文件不会进入安装。
+- 安装：`UpdateInstaller` 先用 `PackageManager` 比对下载 APK 的签名证书与已安装应用（`GET_SIGNING_CERTIFICATES`）一致才继续
+  （不一致 → `SignatureMismatch`，防签名不符的包）；Android 8+ 无 `REQUEST_INSTALL_PACKAGES` 权限（或未允许未知来源）时进入
+  `NeedsPermission`，UI 提示 「Allow Install unknown apps for MihomoExit, then come back to continue.」并给出 `ALLOW INSTALLATION`
+  按钮打开系统 `Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES` 页；用户返回 `UpdateActivity`（`onForegroundResumed`）检测到权限后
+  自动继续拉起安装器；`FileProvider`（authority `${applicationId}.fileprovider`，`res/xml/file_paths.xml` 暴露
+  `files/updates`）给出 `content://` URI，`ACTION_VIEW` + `application/vnd.android.package-archive`，由系统弹出
+  「Do you want to update this app?」确认框完成升级（应用内无法静默安装）。
+- 失败提示：网络/HTTP 错误、manifest 非法、大小不符（`Download incomplete: file size mismatch`）、SHA-256 不符
+  （`SHA-256 verification failed; the downloaded file was discarded`）、签名不符、安装器拉起失败等都会在更新页显示并给出 `RETRY`
+  （`RETRY` 用当前已取得的 manifest 重试；若 manifest 本身就变了/错了，先点 `CHECK FOR UPDATES` 重新拉取）。
+- 设置入口：Settings 页新增 `Check for updates`（`SettingsDesign.Request.StartUpdate` → `UpdateActivity`）；更新页显示
+  当前版本/最新版本/更新说明/进度/状态，以及 `Check for updates on startup` 开关（写 `UiStore.autoCheckUpdate`）。
+- 文案：`design` 模块 `values/strings.xml`（英文默认）与 `values-zh/strings.xml` 新增 `update_*`。
+
+### 签名与密钥（仓库外，不入库）
+
+- fork 专用 keystore：`C:\Users\gusiy\tools\mihomoexit-signing\mihomoexit-release.jks`（PKCS12，alias `mihomoexit`，
+  证书 DN `CN=MihomoExit, OU=MihomoExit, O=MihomoExit, C=CN`，证书 SHA-256
+  `36c772b820039607f174318197d06211842baeb0383260cbafc7da3ebe3c58cb`；密码只在本机同目录 `credentials.txt` 与 GitHub
+  Secrets 里，均不在仓库内）。
+- Gradle `signingConfigs.create("fork")`（`build.gradle.kts`）：读取环境变量
+  `MIHOMOEXIT_KEYSTORE_PATH` / `MIHOMOEXIT_KEYSTORE_PASSWORD` / `MIHOMOEXIT_KEY_ALIAS` / `MIHOMOEXIT_KEY_PASSWORD`，或
+  `local.properties` 的 `mihomoexit.signing.keystore` / `.password` / `.alias` / `.key.password`；存在时 debug buildType 用它签名
+  （否则保持原 debug 签名）。**fork 签名与上游 debug 签名不同**：已装旧 debug 签名版本的设备必须卸载重装（会清应用数据）。
+- GitHub Secrets（已设置，`gh secret list` 可见）：`ANDROID_KEYSTORE_BASE64`（jks 的 base64）、`ANDROID_KEYSTORE_PASSWORD`、
+  `ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。CI 在 `Decode signing keystore` 步骤把 jks 解码到 `$RUNNER_TEMP`，job 结束
+  `Clean up keystore`（`if: always()`）删除；repo 内无任何密钥/密码。
+
+### CI 发布（`.github/workflows/android-build.yml`）
+
+- 触发：push `feat/exit-ip-picker` / `main`（PR 与 `workflow_dispatch` 只构建、不上传 Release），`permissions: contents: write`。
+- 步骤：子模块 → JDK 21 → Go 1.26（MetaCubeX 构建 + GOROOT 补丁）→ CA → Android SDK → 解码 keystore → 跑
+  `:service:testAlphaDebugUnitTest :app:testAlphaDebugUnitTest` → `:app:assembleAlphaDebug -PbuildNumber=${github.run_number}`
+  （4 ABI，universal APK 约 150 MB）→ 生成 `release-assets/`。
+- Release 资产：`mihomoexit-android-2.11.39-build.<run>.apk`（4 ABI universal）、`…apk.sha256`、`latest-android.json`
+  （`versionCode`/`versionName`/`apkUrl` 指向本 release 的资产、`sha256`/`size`、最近 15 条 `git log` 作 `changelog`、
+  `commit`/`runUrl`/`publishedAt`）；tag `android-v2.11.39-build.<run>`，标题 `MihomoExit Android 2.11.39 build.<run>`；
+  `gh release create … --latest`（非 prerelease、非 draft；已存在同 tag 时改为 `gh release upload --clobber` + `gh release edit --latest`），
+  发布后 `gh release view` 并断言 `releases/latest` 的 tag 等于本次 tag。
+
 ## 改动清单
 
 新增：
 
+- `app/src/main/java/com/github/kr328/clash/update/UpdateManifest.kt`（manifest 解析/校验）、`UpdateLogic.kt`（版本比较、
+  APK URL 推断、SHA-256、下载文件校验、状态机纯函数）、`UpdateInstaller.kt`（签名比对、未知来源权限、FileProvider+ACTION_VIEW）、
+  `UpdateCenter.kt`（检查/下载/校验/安装编排）；`app/src/main/java/com/github/kr328/clash/UpdateActivity.kt`；
+  `design/src/main/java/.../design/UpdateDesign.kt`、`design/src/main/res/layout/design_update.xml`；
+  `app/src/main/res/xml/file_paths.xml`、`app/src/main/res/xml/network_security_config.xml`；
+  `app/src/test/java/com/github/kr328/clash/update/UpdateLogicTest.kt`（9 个单测）
 - `core/src/main/golang/native/config/exit_ip.go`：`ExitIpConfigMeta`、`LoadWithExtras`、克隆节点 + mixed listener 注入；
 - `core/src/main/golang/native/{config,tunnel,proxy}.go`、`tunnel/proxies.go`、`proxy/http.go`：Go 侧导出函数与
   `QueryGroupStates`（所有组的 now + selectable）、`StartEphemeral/StopEphemeral`（复用/临时启动内核本地 HTTP 监听）；
@@ -146,6 +230,21 @@ CMFA 的内核是编译进 `libclash.so` 的 Go 进程内隧道（运行在 `:ba
   「未校验 · 内核未运行（启动服务/VPN 后校验）」；
 - 新增单测 `scanResultsBelongToTheScannedNodeOnly`、`pinDisplayDistinguishesStoppedKernelFromUnusedDomain`、
   `kernelLoadedRequiresProfileGroupsNotJustDefaultGlobal`（共 3 个，单测总数 42）。
+
+第三轮（应用内自动更新）修改：
+
+- `build.gradle.kts`：`baseVersionName/baseVersionCode` + `buildNumber`（`-PbuildNumber` → `local.properties build.number` → 0）
+  计算 `versionCode/versionName`，`archivesBaseName = mihomoexit-<versionName>`；`signingConfigs.create("fork")`（env /
+  local.properties，见上「签名与密钥」），debug buildType 有 fork 配置时用它；`BuildConfig.UPDATE_MANIFEST_URL`
+  （`-PupdateManifestUrl` → `local.properties update.manifest.url` → GitHub latest 资产 URL）、`BASE_VERSION_CODE`、`BUILD_NUMBER`；
+- `app/build.gradle.kts`：`id("kotlinx-serialization")`（manifest 解析）；`testImplementation(junit)`；
+- `app/src/main/AndroidManifest.xml`：`REQUEST_INSTALL_PACKAGES`、`UpdateActivity`、`FileProvider`（`${applicationId}.fileprovider`
+  + `res/xml/file_paths.xml`；`networkSecurityConfig` 引用 `res/xml/network_security_config.xml`）；
+- `MainActivity.kt`：`Event.ActivityStart` 后启动一次 `autoCheckForUpdates()`（打开更新对话框）；
+- `SettingsActivity.kt`、`SettingsDesign.kt`、`design_settings.xml`：设置页新增 `Check for updates` 入口；
+- `UiStore.kt`：`autoCheckUpdate`（默认 true）、`autoCheckUpdateLast`；
+- `design` `values/strings.xml`、`values-zh/strings.xml`：新增 `update_*` 文案；
+- `.github/workflows/android-build.yml`：见上「CI 发布」（fork 签名、`-PbuildNumber`、单测、生成资产、`gh release --latest`）。
 
 ## 构建与运行（Android）
 
@@ -302,6 +401,75 @@ Android SDK `platforms;android-35` / `build-tools;35.0.0` / `ndk;29.0.14206865` 
 - 未采纳的审查意见：探测阶段仍持有共享 reload 锁（按设计：扫描期间配置重载「安全排队」，避免探测配置被覆盖），
   固定状态在「使用中但出口校验失败」时显示「未生效」（与 Windows 版一致：失败≠未校验）。
 
+### 应用内自动更新（第三轮）验证记录
+
+- 单测：`.\gradlew.bat --console=plain :service:testAlphaDebugUnitTest :app:testAlphaDebugUnitTest -x downloadGeoFiles` →
+  `BUILD SUCCESSFUL`，退出码 0；**51 个用例全部通过**（`service` 42 + `app` 9：`ExitIpDnsTest` 16、`ExitIpPureTest` 18、
+  `ExitIpProberTest` 8、`UpdateLogicTest` 9），0 failed / 0 skipped。
+- E2E 用的本地构建（`-PupdateManifestUrl=http://10.0.2.2:18080/latest-android.json`，fork 签名）：
+  - `-PbuildNumber=1` → `old.apk`，`aapt2 dump badging`：`versionCode='211040' versionName='2.11.39-build.1.Alpha.debug'`；
+  - `-PbuildNumber=2` → `mihomoexit-android-2.11.39-build.2.apk`，`versionCode='211041' versionName='2.11.39-build.2.Alpha.debug'`，
+    62,082,054 字节，SHA-256 `7c0b2e20f7ce58d9b73d7c121fe95c1e90a6443e884b7c1d46d6a8dbc2b0a6ef`；
+  - `apksigner verify --print-certs` 两个 APK 均为 `SHA-256 digest: 36c772b820039607f174318197d06211842baeb0383260cbafc7da3ebe3c58cb`。
+- E2E 更新源（`C:\Users\gusiy\AppData\Local\Temp\opencode\update-e2e\`，未入库）：目录内 `serve2.py 18080`（仅监听
+  `127.0.0.1`）提供 APK 与 `latest-android.json`；`latest-android.bad.json` 的 `sha256` 为 64 个 `0`（校验失败路径），
+  `latest-android.good.json` 是真实 `size`/`sha256`/`apkUrl`（`http://10.0.2.2:18080/mihomoexit-android-2.11.39-build.2.apk`）。
+- AVD `test35` 设备实测（`adb uninstall` 清掉旧 debug 签名版本后全新安装 `old.apk`）：
+  1. 启动 → 允许通知 → 自动检查弹出 **`Update available: 2.11.39-build.2.Alpha.debug`**（正文 changelog、按钮 `LATER`/`UPDATE`）
+     ——首次在 build.1 上运行时**没有**弹窗：`shared_prefs/ui.xml` 已写入 `auto_check_update_last` 但状态为 `CheckFailed`，
+     原因是启动自动检查在主线程直接调 `UpdateCenter.checkNow`（网络）抛 `NetworkOnMainThreadException` 且被吞掉；修复为
+     `checkNow = withContext(Dispatchers.IO) { … }`（提交 `bbc4b074`）后重新构建 build.1/build.2，弹窗正常。
+  2. `LATER` → deep link 导入 `trimmed2.yaml` → `Save` → Profile 列表点选 → 主界面 `mihomoexit-e2e Activated` → 启动 VPN
+     （系统 `Connection request` → `OK`）→ `Running`。
+  3. Settings → Exit IP → 目标 `Custom URL`、URL `https://api.ipify.org?format=json`、正常关键词 `ip` → `SCAN EXIT IPS` →
+     `Done: ok 8 · rate-limited 0 · blocked 0 · timeout 0 · failed 0`；第 1 行 `48.198.72.124` 点 `PIN` →
+     `files/clash/exit-ip-pins.json` = `{"pins":{"hkv6c.de180997-0810-4174-8f14-eb8d79d47a0c.cbdd6b7e.demo-chat-airport.com":"48.198.72.124"}}`，
+     固定项 `Active · egress 48.198.72.124 · Used by: 🚀 节点选择`。**未使用 e-hentai 目标**（本轮 0 次）。
+  4. Settings → `Check for updates`：`Current version: 2.11.39-build.1.Alpha.debug (211040)`、`Latest version:
+     2.11.39-build.2.Alpha.debug (211041)`、`New version 2.11.39-build.2.Alpha.debug is available`、`What's new` 与 changelog、
+     `DOWNLOAD & INSTALL`；`Check for updates on startup` 开关默认 `checked=true`，关掉后 `ui.xml` 写入
+     `auto_check_update=false`，再打开恢复 `true`。
+  5. 校验失败路径：`latest-android.json` = bad → `DOWNLOAD & INSTALL` → `SHA-256 verification failed; the downloaded file was
+     discarded`，`files/updates` 为空（无 `.part`/apk 残留），按钮变为 `CHECK FOR UPDATES` / `RETRY`。
+  6. 正常更新：换成 good manifest → `CHECK FOR UPDATES` → `DOWNLOAD & INSTALL` → `Allow Install unknown apps for
+     MihomoExit, then come back to continue.` + `ALLOW INSTALLATION`（首次未知来源），`files/updates/` 出现校验通过后的
+     `mihomoexit-android-2.11.39-build.2.apk`（62,082,054 字节）。
+  7. 点 `ALLOW INSTALLATION` → 系统 `Install unknown apps`（应用 MihomoExit）页 → 打开 `Allow from this source` → 返回
+     `UpdateActivity` 自动继续 → 系统弹 `Do you want to update this app?`（`CANCEL` / `UPDATE`）→ `UPDATE` → 系统 `App installed.`
+     （`DONE` / `OPEN`）。
+  8. `adb shell dumpsys package org.mihomoexit.android` → `versionCode=211041`、`versionName=2.11.39-build.2.Alpha.debug`、
+     `lastUpdateTime=2026-12-27 14:08:04`。
+  9. `OPEN` → 主界面 `mihomoexit-e2e Activated`（profile 保留）、`files/clash/exit-ip-pins.json` 仍为
+     `48.198.72.124`、`files/imported/<uuid>/` 保留；更新页 `Current version: 2.11.39-build.2.Alpha.debug (211041)` /
+     `You are on the latest version`；Exit IP 页固定项先显示 `Unverified · core not running (start service/VPN to verify)`，
+     启动 VPN 后恢复 `Active · egress 48.198.72.124 · Used by: 🚀 节点选择`。
+  10. 其它实际观察到的失败文案：manifest 的 `size` 与服务器 APK 不一致时 `Download incomplete: file size mismatch`；VPN 开启
+      （流量经 TUN + 模拟器 slirp）时偶发 `Download failed: unexpected end of stream`（两次，点 `RETRY` 后成功）。以上失败
+      均不残留文件、不触发安装，可重试；`RETRY` 复用已取得的 manifest，若 manifest 本身变了需先 `CHECK FOR UPDATES`。
+  11. 截图（临时目录 `update-e2e\shots\`）：`01-exitip-pinned-active-after-update.png`、`02-update-page-current-build2.png`。
+- 未在设备上验证：取消下载的 UI 路径（状态机 `Cancelled` 由单测覆盖）；签名不符分支（`SignatureMismatch` 由单测覆盖状态机，
+  设备上未构造不同签名 APK）；Android 8 以下免授权的安装路径；真机 / arm64；设备直连 GitHub Release 资产下载（本机直连
+  github.com 不可达，Release 资产经本机代理单独校验，设备上走本地 HTTP 更新源）。
+
+### CI Release 验证记录
+
+- 提交 `b873459e`（feat: in-app auto update）→ run `52118510176`：`Decode signing keystore`、`Kotlin unit tests`（51 个）、
+  `Build debug APK (fork-signed, 4 ABIs)`（约 7 分钟）、`Prepare release assets`、`Publish GitHub Release` 的 `gh release create`
+  均成功，Release **`android-v2.11.39-build.5`** 已发布（3 个资产：`mihomoexit-android-2.11.39-build.5.apk` 150,573,815 字节、
+  `.apk.sha256`、`latest-android.json`；draft/prerelease=false，`--latest`）；但 job 最后一步 `gh release view … --json
+  tagName,isLatest,…` 报 `Unknown JSON field: "isLatest"` 导致该 run 标记 failure。**修复**（`bbc4b074`）：发布后的校验改为
+  `gh release view --json tagName,isDraft,isPrerelease,url,assets` + `gh api repos/…/releases/latest --jq .tag_name` 断言等于本次 tag。
+- 提交 `bbc4b074` → run `52120608707`：attempt 1 在 `Kotlin unit tests` 阶段因外部仓库瞬时错误失败
+  （`raw.githubusercontent.com/MetaCubeX/maven-backup/…/kaidl-1.15.jar` HTTP 503 `Backend.max_conn reached`，与改动无关），
+  `gh run rerun --failed` 后 attempt 2 **success**（约 10 分钟）：单测 51 通过 → 4 ABI fork 签名 APK → Release
+  **`android-v2.11.39-build.6`**（`versionCode 211045`、`versionName 2.11.39-build.6.Alpha.debug`、APK 150,574,343 字节、
+  `sha256 77161c75…c497efb`、`latest-android.json` 1838 字节）。`gh release list` 中 build.6 为 `Latest`，build.5 保留为旧
+  release（tag 未冲突）；`gh api …/releases/latest` = `android-v2.11.39-build.6`；经本机代理从
+  `releases/latest/download/latest-android.json` 取回的 JSON 中 `apkUrl`/`size`/`sha256` 与 Release 资产一致，`.apk.sha256` 内容相同。
+- 每次 push 产生的新 run 使用新的 `github.run_number` 作 tag 后缀与 `versionCode` 增量（build.5=211044、build.6=211045），
+  已发布 tag 不会被复用（若同 tag 已存在，workflow 走 `gh release upload --clobber` + `gh release edit --latest` 分支）。
+- `workflow_dispatch` 与 PR 只构建并上传 artifact、不发布 Release（`Publish GitHub Release` 仅在 push 时运行）。
+
 ## 已知限制
 
 - **扫描会短暂重载内核**：Android 端内核是进程内 `.so`，没有独立临时内核进程，扫描时临时把克隆节点 + mixed listeners 加进
@@ -329,14 +497,34 @@ Android SDK `platforms;android-35` / `build-tools;35.0.0` / `ndk;29.0.14206865` 
 - **本轮未在设备验证的项**：取消扫描的 UI 端到端流程；`未生效` 固定状态的展示；其它语言/深色主题；真实手机、arm64 与 32 位运行。
 - **扫描 / 取消的时序**：取消扫描时 `cancelScan` 最多等 3.5 秒让正在进行的探测返回并恢复配置；若探测卡在超时上限，恢复会稍晚完成。
 - 探测与固定只影响出口 IP 选择，不改变上游的订阅、策略组、规则、TUN、覆写等行为；页面仅新增在 Settings 下一级。
-- 发布日期/版本号等仍沿用上游 `2.11.39 (211039)`，alpha 变体 `versionName` 带 `.Alpha`。
+- 版本号基线沿用上游 `2.11.39`（`baseVersionCode 211039`）；应用内更新改用 `211039 + buildNumber` 与
+  `2.11.39-build.<n>`（alpha debug 变体实际 `versionName` 带 `.Alpha.debug` 后缀）。
+- **应用内更新的限制**：
+  - 安装必须由用户在系统确认框点「更新」，应用内不能静默安装（Android 安全模型）；Android 8+ 首次还要在系统设置页打开
+    「允许来自此来源的应用」。换签名（上游 debug 签名 ↔ fork 签名）必须卸载重装并清数据。
+  - `latest-android.json` 与 APK 下载走应用内 `HttpURLConnection`（默认跟随系统 VPN：VPN 开启时会经内核 TUN 转发）。在
+    AVD `test35`（x86_64，slirp）上经 TUN 下载 62 MB APK 偶发 `Download failed: unexpected end of stream`，重试成功；失败时
+    无残留、可重试。未在真机/其它网络环境验证下载稳定性，也未实现自动重试。
+  - `RETRY` 复用已取得的 manifest（不重新拉取）；manifest 本身被替换/修正后需先点 `CHECK FOR UPDATES`。
+  - 本机直连 `github.com` 超时（需 `http://127.0.0.1:7890` 代理），因此设备 E2E 用本地 HTTP 更新源覆盖
+    `UPDATE_MANIFEST_URL`；默认 GitHub `releases/latest/download/latest-android.json` 在设备上的完整链路未在模拟器上实测
+    （Release 侧的资产/JSON/`latest` 标记用 GitHub API 与本机代理校验）。
+  - Release 是 debug 变体（可调试、`versionName` 带 `.Alpha.debug`），体积约 150 MB（4 ABI universal + Go 内核）；没有做
+    ABI 分包或 release 签名构建。
+  - 取消下载、签名不符分支只做了单测覆盖（状态机），未在设备上端到端触发。
 
 ## 收尾 / UAT 交接信息（2026-12-27）
 
-- 可安装 APK：`D:\Code\MihomoExitAndroid\app\build\outputs\apk\alpha\debug\cmfa-2.11.39-alpha-x86_64-debug.apk`
-  （x86_64，debug 签名，91,618,265 字节，SHA-256 `2D7C5E318E35EB1271706135AD8A28212BF342DD1CDD9DD6C4F5B6995011E4D6`；
-  构建命令 `.\gradlew.bat :app:assembleAlphaDebug -x downloadGeoFiles`，退出码 0）。
-  同目录还有内容相同的 `cmfa-2.11.39-alpha-universal-debug.apk`（单 ABI 时 universal 与分 ABI 相同）。
+- 应用内更新 E2E 资产（临时目录 `C:\Users\gusiy\AppData\Local\Temp\opencode\update-e2e\`，未入库）：`old.apk`（build.1，
+  211040，62,082,053 字节）、`mihomoexit-android-2.11.39-build.2.apk`（build.2，211041，62,082,054 字节，SHA-256
+  `7c0b2e20…b0a6ef`）、`latest-android.good.json`/`latest-android.bad.json`、`serve2.py`（`python serve2.py 18080`）、`trimmed2.yaml`、
+  `shots/`。两个 APK 均为 fork 签名、`UPDATE_MANIFEST_URL=http://10.0.2.2:18080/latest-android.json`，由
+  `.\gradlew.bat :app:assembleAlphaDebug "-PbuildNumber=<1|2>" "-PupdateManifestUrl=http://10.0.2.2:18080/latest-android.json" -x downloadGeoFiles`
+  产出（退出码 0）。
+- 可安装 APK（默认更新源为 GitHub Release）：`.\gradlew.bat :app:assembleAlphaDebug -x downloadGeoFiles` →
+  `app/build/outputs/apk/alpha/debug/mihomoexit-2.11.39-alpha-x86_64-debug.apk`（本机 x86_64，fork 签名（配置了 fork keystore 时），
+  buildNumber 0 → versionCode 211039）；或直接取 GitHub Release 资产
+  `mihomoexit-android-2.11.39-build.<run>.apk`（4 ABI universal）。
 - 构建命令：见上「构建与运行」；`applicationId = org.mihomoexit.android`，默认启动 Activity
   `org.mihomoexit.android/com.github.kr328.clash.MainActivityAlias`。
 - 测试 profile：`C:\Users\gusiy\AppData\Local\Temp\opencode\exitip-e2e\trimmed2.yaml`（6 KB，裁剪自本机 Clash Party 配置，
@@ -346,8 +534,12 @@ Android SDK `platforms;android-35` / `build-tools;35.0.0` / `ndk;29.0.14206865` 
 - 模拟器：AVD `test35`（Android 15，x86_64，未改动/未删除）。E2E 时以
   `emulator -avd test35 -no-window -no-audio -no-snapshot-save -gpu swiftshader_indirect -memory 2048` 启动，未使用 `adb reverse`
   （模拟器经 `10.0.2.2` 访问主机回环上的临时 HTTP 服务 18080）；收尾时已 `adb emu kill` 正常关机（数据分区保留）。
-  当前 AVD 内的状态：已安装**第二轮修复后的最新 APK**（`org.mihomoexit.android`，SHA-256 `2D7C5E31…11E4D6`），
-  `mihomoexit-e2e` 订阅已导入并处于 Active，`files/clash/exit-ip-pins.json` 为空（`{"pins":{}}`），VPN 已停（服务 Stopped），
-  无残留进程；`config.yaml` 6189 字节完好；临时 HTTP 服务与模拟器进程均已停止。
+  当前 AVD 内的状态（第三轮更新 E2E 收尾，`adb shell sync` 后 `adb emu kill`）：已安装 fork 签名的
+  `2.11.39-build.2.Alpha.debug`（`versionCode=211041`，即更新 E2E 升上去的本地 build.2），已授予「允许安装未知应用」；
+  `mihomoexit-e2e` 订阅已重新导入并处于 Active（`files/imported/345e2d50-…/config.yaml` 6189 字节），
+  `files/clash/exit-ip-pins.json` 保留了更新前的固定 `{"pins":{"hkv6c.de180997-0810-4174-8f14-eb8d79d47a0c.cbdd6b7e.demo-chat-airport.com":"48.198.72.124"}}`，
+  VPN 已停（force-stop，服务 Stopped），无残留进程；临时 HTTP 服务（18080）与模拟器进程均已停止。
+  注意：AVD 上现在是 fork 签名的 debug APK，若要装 GitHub Release 的资产（同为 fork 签名、更高 versionCode）可直接覆盖安装；
+  若以前装过上游 debug 签名的旧 APK，需要先卸载。
 - 注意：不同启动方式下 `BaseActivity` 的 insets 会让页面整体上下偏移约 70px（Save 按钮约在 y=212 或 y=142），UAT 请按实际
   界面位置点击，不要依赖固定坐标。
