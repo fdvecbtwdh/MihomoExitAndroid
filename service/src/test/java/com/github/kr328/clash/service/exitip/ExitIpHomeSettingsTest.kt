@@ -315,6 +315,12 @@ class ExitIpHomeSettingsTest {
         assertEquals(EXIT_IP_HOME_STATE_INACTIVE, deriveExitIpHomeItemState(true, "1.2.3.4", "ok", false))
         assertEquals(EXIT_IP_HOME_STATE_UNVERIFIED, deriveExitIpHomeItemState(true, "1.2.3.4", "ok", null))
         assertEquals(EXIT_IP_HOME_STATE_KERNEL_STOPPED, deriveExitIpHomeItemState(false, "1.2.3.4", "ok", null))
+        // kernel not loaded: never report active/inactive from a stale selection / empty egress
+        assertEquals(EXIT_IP_HOME_STATE_KERNEL_STOPPED, deriveExitIpHomeItemState(false, "1.2.3.4", "ok", false))
+        assertEquals(EXIT_IP_HOME_STATE_KERNEL_STOPPED, deriveExitIpHomeItemState(false, "1.2.3.4", "ok", true))
+        // unpinned rows stay "unpinned" even when the core is not running
+        assertEquals(EXIT_IP_HOME_STATE_UNPINNED, deriveExitIpHomeItemState(false, "", "", null))
+        assertEquals(EXIT_IP_HOME_STATE_NO_USABLE, deriveExitIpHomeItemState(false, "", "no-usable", null))
         // pinned in storage but not applied (mode off / host disabled) -> verified only via `active`
         assertEquals(EXIT_IP_HOME_STATE_UNPINNED, deriveExitIpHomeItemState(true, "", "ok", null))
     }

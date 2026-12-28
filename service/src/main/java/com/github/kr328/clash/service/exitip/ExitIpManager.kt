@@ -176,7 +176,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
         val defaultNode = resolveDefaultNode(nodes, groups)
         val store = pinsStore.loadStore()
         val mode = normalizeExitIpMode(store.mode)
-        val pinViews = buildPinViews(store, nodes, groups, allowNetwork && active != null, mode)
+        val pinViews = buildPinViews(store, nodes, groups, allowNetwork && active != null, mode, kernelLoaded)
         val auto = store.auto
         return ExitIpSnapshot(
             job = currentJob(),
@@ -254,7 +254,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
             val ip = store.pins[host].orEmpty()
             val pinMeta = store.items[host]
             val users = used[host] ?: emptyList()
-            val pinActive = if (ip.isEmpty() || !modeOn) null else evaluatePinActive(users, egressIp, ip)
+            val pinActive = if (ip.isEmpty() || !modeOn || !kernelLoaded) null else evaluatePinActive(users, egressIp, ip)
             ExitIpHomeItem(
                 host = host,
                 node = names.firstOrNull().orEmpty(),
@@ -321,6 +321,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
         groups: List<ExitIpGroupView>,
         allowNetwork: Boolean,
         mode: String,
+        kernelLoaded: Boolean,
     ): List<ExitIpPinView> {
         val pins = store.pins
         if (pins.isEmpty()) return emptyList()
@@ -338,7 +339,8 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
             ExitIpPinView(
                 host = host,
                 ip = ip,
-                active = if (!hostApplied) null else evaluatePinActive(users, egressIp, ip),
+                // Without a loaded core the real egress is unknown: leave the state "unverified".
+                active = if (!hostApplied || !kernelLoaded) null else evaluatePinActive(users, egressIp, ip),
                 enabled = hostApplied,
                 egressIp = if (hostApplied && users.isNotEmpty()) egressIp else "",
                 usedBy = users,

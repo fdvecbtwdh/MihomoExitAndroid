@@ -712,7 +712,11 @@ fun deriveExitIpHomeState(
     }
 }
 
-/** Home screen "enabled config" row state (reuses exitIpPinDisplay for pinned rows). */
+/**
+ * Home screen "enabled config" row state. Unpinned rows are always `unpinned` (or `no-usable` when
+ * the last check found no usable IP); a pinned row cannot be verified while the core is not
+ * loaded, so it is `kernel-stopped` regardless of any stale selection record.
+ */
 fun deriveExitIpHomeItemState(
     kernelLoaded: Boolean,
     ip: String,
@@ -723,6 +727,7 @@ fun deriveExitIpHomeItemState(
         return if (status == "no-usable") EXIT_IP_HOME_STATE_NO_USABLE else EXIT_IP_HOME_STATE_UNPINNED
     }
     if (status == "no-usable") return EXIT_IP_HOME_STATE_NO_USABLE
+    if (!kernelLoaded) return EXIT_IP_HOME_STATE_KERNEL_STOPPED
     return when (exitIpPinDisplay(active, kernelLoaded)) {
         ExitIpPinDisplayState.Active -> EXIT_IP_HOME_STATE_ACTIVE
         ExitIpPinDisplayState.Inactive -> EXIT_IP_HOME_STATE_INACTIVE
