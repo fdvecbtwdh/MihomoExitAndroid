@@ -70,6 +70,12 @@ class ExitIpSettingsDesign(context: Context) : Design<ExitIpSettingsDesign.Reque
      */
     private var pendingEnabledHosts: List<String>? = null
 
+    /** Rendered host rows (host -> checkbox) + a signature of their text content for in-place updates. */
+    private var renderedHostKeys: List<String> = emptyList()
+    private var renderedHostContent: List<String> = emptyList()
+    private var renderedHostRows: List<Pair<String, CheckBox>> = emptyList()
+    private var updatingHostChecks = false
+
     private val timeFormat = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
 
     init {
@@ -257,7 +263,6 @@ class ExitIpSettingsDesign(context: Context) : Design<ExitIpSettingsDesign.Reque
         val filtered = filteredHosts()
 
         binding.hostsTitle.text = context.getString(R.string.exit_ip_settings_enabled_title, enabledInConfig, all.size)
-        binding.hostsContainer.removeAllViews()
         binding.hostsEmpty.isVisible = filtered.isEmpty()
         binding.hostsEmpty.setText(
             if (all.isEmpty()) R.string.exit_ip_settings_no_hosts else R.string.exit_ip_settings_no_hosts_match
@@ -265,13 +270,9 @@ class ExitIpSettingsDesign(context: Context) : Design<ExitIpSettingsDesign.Reque
         binding.selectAllButton.isEnabled = filtered.isNotEmpty()
         binding.clearAllButton.isEnabled = filtered.isNotEmpty()
 
-        for ((host, names) in filtered) {
-            val row = context.layoutInflater.inflate(R.layout.item_exit_ip_setting_host, binding.hostsContainer, false)
-            val check = row.findViewById<CheckBox>(R.id.host_check)
-            val title = row.findViewById<TextView>(R.id.host_title)
-            val subtitle = row.findViewById<TextView>(R.id.host_subtitle)
-
-            title.text = if (names.size > 1) {
+        // Row text depends on the node names and the pinned IP only.
+        val content = filtered.map { (host, names) ->
+            val title = if (names.size > 1) {
                 context.getString(R.string.exit_ip_settings_host_nodes, names.joinToString(", "))
             } else {
                 names.firstOrNull().orEmpty().ifEmpty { host }
@@ -282,13 +283,42 @@ class ExitIpSettingsDesign(context: Context) : Design<ExitIpSettingsDesign.Reque
             } else {
                 context.getString(R.string.exit_ip_settings_host_unpinned)
             }
-            subtitle.text = "$host · $pinText"
-
+            "$title\u0000$host · $pinText"
+        }
+        val keys = filtered.map { it.first }
+        if (keys == renderedHostKeys && content == renderedHostContent) {
+            // Only the enabled state changed: flip the checkboxes in place, so a tap never races a
+            // full list rebuild (rapid consecutive taps keep working).
+            updatingHostChecks = true
+            for ((host, check) in renderedHostRows) {
+                val wanted = host in enabledSet
+                if (check.isChecked != wanted) check.isChecked = wanted
+            }
+            updatingHostChecks = false
+            return
+        }
+        renderedHostKeys = keys
+        renderedHostContent = content
+        binding.hostsContainer.removeAllViews()
+        val rows = ArrayList<Pair<String, CheckBox>>()
+        for (index in filtered.indices) {
+            val host = filtered[index].first
+            val text = content[index]
+            val row = context.layoutInflater.inflate(R.layout.item_exit_ip_setting_host, binding.hostsContainer, false)
+            val check = row.findViewById<CheckBox>(R.id.host_check)
+            row.findViewById<TextView>(R.id.host_title).text = text.substringBefore('\u0000')
+            row.findViewById<TextView>(R.id.host_subtitle).text = text.substringAfter('\u0000')
+            updatingHostChecks = true
             check.isChecked = host in enabledSet
-            check.setOnCheckedChangeListener { _, checked -> onHostToggled(host, checked) }
+            updatingHostChecks = false
+            check.setOnCheckedChangeListener { _, checked ->
+                if (!updatingHostChecks) onHostToggled(host, checked)
+            }
             row.setOnClickListener { check.toggle() }
             binding.hostsContainer.addView(row)
+            rows.add(host to check)
         }
+        renderedHostRows = rows
     }
 
     private fun submitEnabledHosts(next: List<String>) {
