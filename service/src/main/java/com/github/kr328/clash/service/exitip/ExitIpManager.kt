@@ -78,6 +78,10 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
     @Volatile
     private var patrolRunning = false
 
+    /** Last reason the timer round was skipped, so the skip is logged once per state change. */
+    @Volatile
+    private var lastSkipReason: String? = null
+
     @Volatile
     private var egressCache: EgressCache = EgressCache("", 0L)
 
@@ -1169,6 +1173,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
                 val latest = pinsStore.loadStore().auto
                 if (!latest.enabled) {
                     nextPatrolAt = 0L
+                    lastSkipReason = null
                     continue
                 }
                 if (clampExitIpIntervalMinutes(latest.intervalMinutes) * 60_000L != intervalMs) {
@@ -1176,14 +1181,26 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
                     continue
                 }
                 if (patrolRunning || isScanBusy()) {
+                    // Logged once per state change so a long scan does not spam every 15 s.
+                    val reason = if (patrolRunning) "patrol already running" else "scan in progress"
+                    if (reason != lastSkipReason) {
+                        Log.i("exit-ip: timer patrol skipped: $reason")
+                        lastSkipReason = reason
+                    }
                     nextPatrolAt = System.currentTimeMillis() + 15_000L
                     continue
                 }
                 if (!StatusProvider.serviceRunning) {
                     // VPN / proxy service (and therefore the loaded core) is not running: skip.
+                    if (lastSkipReason != "service not running") {
+                        Log.i("exit-ip: timer patrol skipped: service not running")
+                        lastSkipReason = "service not running"
+                    }
                     nextPatrolAt = System.currentTimeMillis() + intervalMs
                     continue
                 }
+                lastSkipReason = null
+                Log.i("exit-ip: timer patrol starting (interval=${auto.intervalMinutes} min)")
                 patrolRunning = true
                 try {
                     runPatrolSafely("timer")

@@ -37,14 +37,18 @@ fork，在保持上游原有功能不变的前提下新增「出口 IP 选择」
   `clash_meta_for_android` 字符串（首次开启 VPN 的系统授权弹窗 service label、文件提供器/帮助页标题等）全部改为 `MihomoExit`；
   保留 GPL-3.0、原 `LICENSE` / `NOTICE` 与版权声明，并在此注明修改。
 - 构建：默认仍 4 个 ABI；可在不提交的 `local.properties` 里用 `build.abis=x86_64` 等只构建部分 ABI。
-- 新增 Android 构建 CI：`.github/workflows/android-build.yml`（推送后已在 GitHub Actions 实际跑通：单测 + 构建 4 ABI debug APK + 上传 artifact）。
+- 新增 Android 构建 CI：`.github/workflows/android-build.yml`（单测 + 构建 4 ABI **release** APK（R8 + resource shrinking、
+  非 debuggable、fork 签名 v1+v2+v3）+ 校验签名/非 debuggable + 发布 GitHub Release）。
 - **应用内自动更新**（第三轮）：启动自动检查更新（设置页开关，默认开，30 分钟内不重复）、Settings → `Check for updates`
   手动入口与更新页（当前版本 / 最新版本 / 更新说明 / 下载进度 / 校验与安装状态）；按单调递增 `versionCode` 比较
-  （`versionCode = 211039 + buildNumber`，`versionName = 2.11.39-build.<n>`，CI 用 `github.run_number`）；下载 APK →
+  （`versionCode = 211039 + buildNumber`，`versionName = 2.11.39-build.<n>.Alpha`（release 变体，debug 变体再加 `.debug`），
+  CI 用 `github.run_number`；比较只看 `versionCode`）；下载 APK →
   校验大小 + SHA-256（失败/取消删除 `.part`，不会安装半截文件）→ 比对待装 APK 与已装应用的签名证书 → Android 8+ 首次引导
   「允许来自此来源的应用」→ 系统安装确认（`FileProvider` + `ACTION_VIEW`）完成升级；升级保留 profile、设置与
   `exit-ip-pins.json`。CI 发布带 fork 签名的 GitHub Release（非 prerelease、`--latest`，tag
-  `android-v2.11.39-build.<run_number>`）作为更新源，资产为 universal APK、`.apk.sha256`、`latest-android.json`。
+  `android-v2.11.39-build.<run_number>`）作为更新源，资产为 release 变体的 universal APK
+  `mihomoexit-android-<versionName>.apk`（如 `mihomoexit-android-2.11.39-build.13.Alpha.apk`）、`…apk.sha256`、
+  `latest-android.json`（含 `variant: release`、`debuggable: false`、`signature`）。
 - **多站点探测预设 / Cloudflare 拦截 / 自动固定 + 定时巡检**（第二阶段，移植自 Windows 版 `09c3988f`）：
   - 探测目标：内置 `E-Hentai`（原行为）、`hanime1.me`、`通用 Generic`（状态码 + CF 拦截，任意 URL）+ 自定义预设
     （`files/clash/exit-ip-presets.json`，可保存/编辑/删除）；所有目标默认开启 **Cloudflare 挑战检测**（`cf-mitigated:
@@ -63,10 +67,19 @@ fork，在保持上游原有功能不变的前提下新增「出口 IP 选择」
 - **签名补强**：fork 签名显式启用 **v1 + v2 + v3**（AGP 默认只有 v1+v2，build.9 在真机报「缺少证书」）；CI 在发布前用
   `apksigner verify --verbose --print-certs` 校验 v1/v2/v3 全为 true 且证书为 fork 证书，失败即 job 失败，并把结果写进
   Release notes 与 `latest-android.json`。
+- **Release 变体（提交 `8a41dc68`）**：正式发布物从 debug 变体改为 **release 变体**（非 debuggable、R8 + resource
+  shrinking、fork 签名 v1+v2+v3）：`versionName` 为 `2.11.39-build.<n>.Alpha`（不带 `.debug`）；CI 构建
+  `:app:assembleAlphaRelease`，并用 `apksigner` 断言 v1/v2/v3 + 证书、用 `aapt2 dump badging` 断言没有
+  `application-debuggable` 且 versionName 不含 debug；PR/dispatch 无 secrets 时回退 debug keystore 签名（只跑单测+构建，
+  不发布）。`app/proguard-rules.pro` 补了 kotlinx.serialization keep（`Signature`/注解属性、`@Serializable` 类、生成的
+  `$$serializer`、`Companion` / `serializer(...)`）与 JNI 桥接 keep（修 R8 下 `Serializer for class '…' is not found`
+  导致 Exit IP pins/presets 与更新配置读不出的问题）。release 变体已在 AVD test35 全量回归（含定时巡检/切换、预设、
+  UNPIN/UNPIN ALL、设置页、更新页、debug→release 与 release→release 应用内升级、数据保留）；详情见 docs「Release 变体」一节。
 
 ### 使用
 
-1. 安装 debug APK（见「构建」）；首次启动允许通知权限，与 CMFA 可同时安装。
+1. 安装 release APK（GitHub Release 资产，fork 签名、非 debuggable）或本地 debug APK（见「构建」）；首次启动允许通知权限，
+   与 CMFA 可同时安装。旧的上游 debug 签名版本需卸载重装；fork 签名的 debug/release 变体同证书，可互相覆盖升级并保留数据。
 2. 导入订阅：`Profile` → `+` → `URL`/`File`，或通过 `clash://install-config?url=...` 深链导入，然后在 `Profile` 列表点选使其成为
    Active（主界面显示 `Profile: <name> Activated`）。
 3. `Settings` → `Exit IP` → 选择节点（默认主策略组当前节点）→ 选择探测目标（E-Hentai / hanime1.me / 通用 / 自定义预设 /
@@ -93,8 +106,9 @@ fork，在保持上游原有功能不变的前提下新增「出口 IP 选择」
   并删除残留文件，可重试。升级后 profile、设置、`exit-ip-pins.json` 保留。
 - 版本号：`versionCode = 211039 + buildNumber`、`versionName = 2.11.39-build.<buildNumber>`；`buildNumber` 依次取
   `-PbuildNumber`、`local.properties` 的 `build.number`、`0`。CI 传 `-PbuildNumber=${github.run_number}`，所以每次 push 的新
-  Release 的 `versionCode` 递增；实际 `versionName` 形如 `2.11.39-build.6.Alpha.debug`（alpha debug 变体的 AGP 后缀）。
-- 签名：`debug` 变体在配置了 fork keystore 时用 fork key 签名（`signingConfigs.create("fork")`，读环境变量
+  Release 的 `versionCode` 递增；release 变体 `versionName` 形如 `2.11.39-build.13.Alpha`（alpha flavor 的 `.Alpha` 后缀，
+  正式发布物不带 `.debug`），debug 变体形如 `2.11.39-build.6.Alpha.debug`。
+- 签名：`debug` 与 `release` 变体在配置了 fork keystore 时都用 fork key 签名（`signingConfigs.create("fork")`，读环境变量
   `MIHOMOEXIT_KEYSTORE_PATH` / `MIHOMOEXIT_KEYSTORE_PASSWORD` / `MIHOMOEXIT_KEY_ALIAS` / `MIHOMOEXIT_KEY_PASSWORD`，或
   `local.properties` 的 `mihomoexit.signing.keystore` / `.password` / `.alias` / `.key.password`）。keystore 与密码不入库
   （本机在 `C:\Users\gusiy\tools\mihomoexit-signing\`，证书 SHA-256 `36c772b8…3c58cb`）。GitHub Actions 用仓库 Secrets
@@ -141,6 +155,17 @@ $env:GOPROXY = "https://goproxy.cn,direct"; $env:GOSUMDB = "sum.golang.google.cn
 产物：`app/build/outputs/apk/alpha/debug/mihomoexit-<versionName>-alpha-<abi>-debug.apk`（未配置 fork keystore 时为上游 debug
 签名，配置后为 fork 签名；例如 `mihomoexit-2.11.39-build.2-alpha-universal-debug.apk` 或本机不传 buildNumber 时的
 `mihomoexit-2.11.39-alpha-x86_64-debug.apk`）。加 `-PbuildNumber=<n>` 生成递增版本（见「自动更新」）。
+
+release 变体（正式发布物，R8 + resource shrinking、非 debuggable）：
+
+```powershell
+# 本机首次 release 构建约 16–21 分钟；TMP/TEMP/GOCACHE 放到空间足够的盘（C 盘不足时 Go 链接会 not enough space）
+$env:TMP = "F:\buildtmp"; $env:TEMP = "F:\buildtmp"; $env:GOCACHE = "F:\gocache"
+.\gradlew.bat --no-daemon :app:assembleAlphaRelease -PbuildNumber=<n> -x downloadGeoFiles
+```
+
+产物：`app/build/outputs/apk/alpha/release/mihomoexit-<versionName>-alpha-universal-release.apk`（`versionName` 形如
+`2.11.39-build.13.Alpha`；x86_64 单 ABI 约 52 MB，CI 4 ABI universal 约 132 MB）。
 
 ### 使用已有 AVD 的模拟器（如 test35）
 
@@ -222,7 +247,7 @@ size/minSdk 等）、按 versionCode 比较、APK URL 兜底推断、SHA-256、�
 - 签名补强（`9a7fd321`，真机报「缺少证书」）：fork 签名显式开 v1+v2+v3；本地 APK 与 CI Release `android-v2.11.39-build.10`
   （run `52149872656`，`versionCode 211049`，APK 150,576,394 字节，`sha256 115a8a23…3513d`）`apksigner verify --verbose
   --print-certs` 均为 `v1=true v2=true v3=true`，证书 `36c772b8…3c58cb`；CI 在发布前校验并在 notes/`latest-android.json` 写入
-  `Signature: v1=true v2=true v3=true cert_sha256=…`。Release 仍为 debug 变体（release 变体评估见 docs）。
+  `Signature: v1=true v2=true v3=true cert_sha256=…`。当时 Release 仍是 debug 变体（随后已切到 release 变体，见下条）。
 - 第二阶段（预设/CF/自动/巡检）验证：单测 84 个全过（`service` 74 + `app` 10）；AVD 上从 `build.3`（211042）经应用内更新升到
   本地 `build.11`（211050，v1+v2+v3 fork 签名）后（`serve4.py` 本地源、第一次流错误后 RETRY 成功、系统确认、`App installed`），
   再用 `adb install -r` 装 `build.12`/`build.13`（UI 修复）验证：快捷生成 `https://api.ipify.org?format=json` → `HTTP 200 ·
@@ -236,6 +261,15 @@ size/minSdk 等）、按 versionCode 比较、APK URL 兜底推断、SHA-256、�
   (skipped)`、巡检 `checked 6 auto pin(s)`；`UNPIN`/`UNPIN ALL` 正常；hanime1 预设 1 次单节点扫描（`🇯🇵日本-A(通用)`，池 2 个）→
   `Done: ok 0 · blocked 2`，两条 `Cloudflare challenge · Cloudflare challenge page (attention required)` 且出口校验一致
   （hanime1 共 2 次请求，E-Hentai 0 次）。
+- release 变体 / R8（提交 `8a41dc68`）：单测 84 个全过；CI run `52212639676` → Release `android-v2.11.39-build.13`
+  （`versionCode 211052`、`2.11.39-build.13.Alpha`、APK `mihomoexit-android-2.11.39-build.13.Alpha.apk`
+  131,905,386 字节、`sha256 af34797b…a169e`、`variant: release`、`debuggable: false`、`signature: v1=v2=v3=true`）；
+  AVD test35 全新安装该 release APK 回归（profile Active、单节点扫描 `ok 6`、PIN/egress 匹配、快捷生成 `HTTP 200`、预设保存、
+  VPN、`SCAN ALL` `Done: 10/10 domains processed, 6 auto-pinned`、`PATROL NOW`、设置各页、VPN 关时真实 GitHub 更新检查
+  `You are on the latest version`、VPN 开时 GitHub `Connection reset` 不崩）；本地 release 构建（R101–R103）验证
+  debug→release 与 release→release 应用内升级（`D100 211139` → `R101 211140` → `R102 211141`，系统确认框 → `App installed.`，
+  数据保留）、定时巡检连续多轮 keep/真实切换（`Switched 13.78.27.229 → 20.243.69.220` 等，热重载）、自动模式关→开重排、
+  UNPIN / UNPIN ALL、预设删除、`SCAN ALL` 恢复 7 条 auto pin。详见 docs「Release 变体」一节。
 - 完整命令原文、输出与未验证项见 `docs/exit-ip-picker-android.md`。
 
 ### 已知限制
@@ -261,22 +295,27 @@ size/minSdk 等）、按 versionCode 比较、APK URL 兜底推断、SHA-256、�
   允许「来自此来源的应用」；换签名（上游 debug 签名 ↔ fork 签名）需卸载重装并清数据。`latest-android.json`/APK 默认从 GitHub
   Release 下载（VPN 开启时经内核 TUN 转发）。本地测试服务在 62 MB `sendall` 后立刻关闭连接时，经模拟器 SLIRP 偶发
   `Download failed: unexpected end of stream`（`toybox nc` 直下完整，服务加 3 秒关闭延迟后一次成功；失败不残留、可重试）。
-  `RETRY` 复用已取得的 manifest（manifest 变更后需先 `CHECK FOR UPDATES`）。本机直连 github.com 超时，设备 E2E 用本地 HTTP
-  更新源覆盖 `UPDATE_MANIFEST_URL`，GitHub Release 默认 URL 的设备端完整链路未在模拟器实测（Release 资产/JSON/`latest` 经
-  API 与代理校验）。Release 为 debug 变体（约 150 MB，4 ABI universal，`versionName` 带 `.Alpha.debug`）。取消下载、签名不符分支
+  `RETRY` 复用已取得的 manifest（manifest 变更后需先 `CHECK FOR UPDATES`）。本机直连 github.com 超时，设备 E2E 的下载/安装
+  用本地 HTTP 更新源覆盖 `UPDATE_MANIFEST_URL`；模拟器 VPN 关闭时可直连 GitHub，release 变体实测拉到真实
+  `releases/latest/download/latest-android.json` 并显示 `You are on the latest version`，但「从 GitHub Release 下载 APK → 安装」
+  未在设备端走通（Release 资产/JSON/`latest` 经 API 与代理校验）。
+  Release 现为 **release 变体**（约 132 MB，4 ABI universal，`versionName` 形如 `2.11.39-build.13.Alpha`）。取消下载、签名不符分支
   只做单测覆盖，未在设备上端到端触发；真机/arm64 未验证。
 - **第二阶段（预设 / 自动模式）的限制**：定时巡检调度在 `:background` 进程内（`ExitIpRuntime` 协程循环），只在进程存活时
   运行（VPN/代理服务运行时由前台服务保活）；进程被杀/强制停止后停止，下次打开应用或启动 VPN 时从 `exit-ip-pins.json` 的
-  `auto.*` 恢复并排下一轮（不补跑，没有 WorkManager）。VPN/代理服务未运行时跳过巡检轮次。自动扫描目标沿用页面当前选择
+  `auto.*` 恢复并排下一轮（不补跑，没有 WorkManager）。VPN/代理服务未运行时跳过巡检轮次；调度器在 logcat 打
+  `exit-ip: timer patrol starting (interval=…)` 与 `exit-ip: timer patrol skipped: <patrol already running | scan in progress |
+  service not running>`（每次状态变化一条），便于定位「定时巡检没跑」。自动扫描目标沿用页面当前选择
   （默认 E-Hentai，大范围扫描请先选「通用」或自定义 ipify 预设）。每次探测会请求目标站点 1 次 + ipify 1 次；10 个域名自动扫描约
   2 分钟。自动扫描进度结果只在内存（进程重启清空；pin/元数据持久化）。快捷生成只抓 1 次（最多 3 次重定向、正文 ≤64 KB、
   不执行 JS）；内核未加载时直连。未在设备验证：自动扫描取消按钮端到端、`no-usable` 分支展示、hanime1 的 ok 出口、真机/arm64。
-- **签名 / release 变体**：Release 仍为 debug 变体（`application-debuggable=true`、`versionName` 带 `.Alpha.debug`、约 150 MB
-  4 ABI universal，但已显式启用 v1+v2+v3 且 CI 校验）。本轮实测过 release 变体：把 `TMP/GOCACHE` 放到有空间的盘后
-  `:app:assembleAlphaRelease` 能构建（52 MB、v1/v2/v3、非 debuggable）并覆盖安装启动，但运行时 Exit IP 快照失败（R8 去掉了
-  kotlinx.serialization 的 serializer：`configError decode failed: Serializer for class … is not found`，pins/auto/presets 读不出，
-  `proguard-rules.pro` 缺 keep 规则），因此 release 变体暂不可用，继续发布 debug 变体；是否投入补 keep 规则 + 全量回归待与用户
-  确认手机型号/系统/原始报错后决定（详见 docs「签名补强」）。
+- **签名 / release 变体**：Release 现为 **release 变体**（`application-debuggable` 不存在、R8 + resource shrinking、
+  `versionName` 形如 `2.11.39-build.13.Alpha`、4 ABI universal 131,905,386 字节，fork 签名 v1+v2+v3，CI 逐项校验）。
+  此前的 R8 问题（`Serializer for class … is not found`，pins/auto/presets 读不出）已通过 `proguard-rules.pro` 的
+  kotlinx.serialization / JNI keep 规则修复并回归（见 docs「Release 变体」）。注意：`proguard-rules.pro` 里
+  `com.github.kr328.clash.**` 的 serialization keep（含 `-keepattributes Signature, *Annotation*, …`）与 JNI keep 不能删，
+  否则 release 变体会再次读不出 Exit IP 数据/更新配置；本地构建 release APK 需要给 `TMP/TEMP/GOCACHE` 留足空间。
+  release 变体的运行验证只在 AVD x86_64（模拟器）上做过，真机 / arm64 / 32 位 release APK 未运行验证。
 - 内核 Alpha 分支与上游 CMFA 保持同版本基线（v2.11.39 / mihomo `Alpha` 子模块当前提交）；本 fork 的改动尽量收敛在
   `service/.../exitip/`、`design/ExitIp*`、`ExitIpActivity`、`core` 桥接层和 `ConfigurationModule` 一处加载调用，便于后续同步上游。
 
