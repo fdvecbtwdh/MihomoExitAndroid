@@ -57,3 +57,63 @@
     boolean getDEBUG() return false;
     boolean getRECOVER_STACK_TRACES() return false;
 }
+
+# ---------------------------------------------------------------------------
+# MihomoExit: kotlinx.serialization (latest-android.json / exit-ip models)
+#
+# R8 minus resource shrinking strips the `Signature` attribute and the generated
+# serializers / companion `serializer()` methods of @Serializable classes unless
+# they are kept. Reified `Json.decodeFromString<T>(...)` resolves the serializer
+# from `typeOf<T>()` (generic Signature), so without these rules the lookup fails
+# with "Serializer for class <some unrelated class> is not found" (seen in the
+# release build: exit-ip configMeta decode failed with AppCompatHintHelper).
+# ---------------------------------------------------------------------------
+-keepattributes Signature, *Annotation*, InnerClasses, EnclosingMethod
+-dontnote kotlinx.serialization.**
+
+# Keep our @Serializable data classes (fields/constructors are used reflectively by
+# the generated serializers) and the generated `$$serializer` / Companion objects.
+-keep @kotlinx.serialization.Serializable class com.github.kr328.clash.** { *; }
+-keep,includedescriptorclasses class com.github.kr328.clash.**$$serializer { *; }
+-keepclassmembers class com.github.kr328.clash.** {
+    *** Companion;
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keepclasseswithmembers class com.github.kr328.clash.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
+# Official kotlinx.serialization R8 rules (serializable objects / companion companions).
+-if @kotlinx.serialization.Serializable class **
+-keepclassmembers class <1> {
+    static <1>$Companion Companion;
+}
+-if @kotlinx.serialization.Serializable class ** {
+    static **$* *;
+}
+-keepclassmembers class <2>$<3> {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-if @kotlinx.serialization.Serializable class ** {
+    public static ** INSTANCE;
+}
+-keepclassmembers class <1> {
+    public static <1> INSTANCE;
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
+# ---------------------------------------------------------------------------
+# MihomoExit: JNI bridge (core/src/main/cpp/main.c looks classes and methods up by name:
+# TunInterface.markSocket / querySocketUid, FetchCallback.report / complete,
+# LogcatInterface.received, ClashException.<init>, Content.open, plus the native methods
+# on Bridge). -dontobfuscate keeps the names, these rules keep the members from being
+# inlined/removed or the classes from being merged away.
+# ---------------------------------------------------------------------------
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}
+-keep class com.github.kr328.clash.core.bridge.** { *; }
+
+# Readable stack traces for the release variant (R8 keeps real names via -dontobfuscate).
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile

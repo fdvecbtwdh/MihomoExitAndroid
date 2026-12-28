@@ -1,4 +1,4 @@
-name: Build Android Debug (MihomoExit)
+name: Build Android Release (MihomoExit)
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ permissions:
   contents: write
 
 jobs:
-  BuildDebug:
+  BuildRelease:
     runs-on: ubuntu-latest
     env:
       BUILD_NUMBER: ${{ github.run_number }}
@@ -78,21 +78,22 @@ jobs:
       - name: Kotlin unit tests
         run: ./gradlew --no-daemon :service:testAlphaDebugUnitTest :app:testAlphaDebugUnitTest
 
-      - name: Build debug APK (fork-signed, 4 ABIs)
+      - name: Build release APK (fork-signed, 4 ABIs, R8 + resource shrinking)
         env:
           MIHOMOEXIT_KEYSTORE_PATH: ${{ runner.temp }}/mihomoexit-release.jks
           MIHOMOEXIT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           MIHOMOEXIT_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           MIHOMOEXIT_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon :app:assembleAlphaDebug -PbuildNumber=${BUILD_NUMBER}
+        run: ./gradlew --no-daemon :app:assembleAlphaRelease -PbuildNumber=${BUILD_NUMBER}
 
-      - name: Verify APK signature (v1+v2+v3)
+      - name: Verify release APK (signature v1+v2+v3, non-debuggable)
         # Only push builds are fork-signed; PR builds use the default debug keystore (see the
         # Decode signing keystore step) and therefore skip the fork-signature verification.
         if: github.event_name == 'push'
         run: |
           set -euo pipefail
-          APK=$(ls app/build/outputs/apk/alpha/debug/*-universal-*.apk | head -n 1)
+          APK=$(ls app/build/outputs/apk/alpha/release/*-universal-*.apk | head -n 1)
+          echo "release apk: $APK"
           APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           "$APKSIGNER" verify --verbose --print-certs "$APK" > apksigner-verify.txt 2>&1 || {
             cat apksigner-verify.txt
@@ -122,6 +123,19 @@ jobs:
             echo "::error::unexpected signing certificate SHA-256: $CERT_SHA256"
             exit 1
           fi
+          AAPT2="$ANDROID_HOME/build-tools/35.0.0/aapt2"
+          BADGING=$("$AAPT2" dump badging "$APK")
+          if printf '%s\n' "$BADGING" | grep -q "application-debuggable"; then
+            echo "::error::release APK must not be debuggable (found application-debuggable)"
+            exit 1
+          fi
+          VERSION_NAME_CHECK=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+          if printf '%s' "$VERSION_NAME_CHECK" | grep -qi "debug"; then
+            echo "::error::release versionName must not contain 'debug': $VERSION_NAME_CHECK"
+            exit 1
+          fi
+          echo "non-debuggable release variant: ok (versionName=$VERSION_NAME_CHECK)"
+          echo "**release variant:** non-debuggable, versionName=\`$VERSION_NAME_CHECK\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Prepare release assets and update manifest
         id: release_meta
@@ -130,10 +144,14 @@ jobs:
           set -euo pipefail
           SIGNATURE_SUMMARY=$(cat signature-summary.txt)
           export SIGNATURE_SUMMARY
-          APK=$(ls app/build/outputs/apk/alpha/debug/*-universal-*.apk | head -n 1)
+          APK=$(ls app/build/outputs/apk/alpha/release/*-universal-*.apk | head -n 1)
           echo "universal apk: $APK"
           AAPT2="$ANDROID_HOME/build-tools/35.0.0/aapt2"
           BADGING=$("$AAPT2" dump badging "$APK")
+          if printf '%s\n' "$BADGING" | grep -q "application-debuggable"; then
+            echo "::error::release APK must not be debuggable"
+            exit 1
+          fi
           VERSION_CODE=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1)
           VERSION_NAME=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
           MIN_SDK=$(printf '%s\n' "$BADGING" | sed -n "s/minSdkVersion:'\([0-9]*\)'.*/\1/p" | head -n 1)
@@ -145,8 +163,8 @@ jobs:
           fi
           TAG="android-v${BASE_VERSION}-build.${BUILD_NUMBER}"
           TAG_SAFE="mihomoexit-android-${BASE_VERSION}-build.${BUILD_NUMBER}"
-          APK_NAME="${TAG_SAFE}.apk"
-          SHA_NAME="${TAG_SAFE}.apk.sha256"
+          APK_NAME="mihomoexit-android-${VERSION_NAME}.apk"
+          SHA_NAME="${APK_NAME}.sha256"
           mkdir -p release-assets
           cp "$APK" "release-assets/${APK_NAME}"
           SIZE=$(stat -c%s "release-assets/${APK_NAME}")
@@ -166,6 +184,8 @@ jobs:
               "versionName": env["VERSION_NAME"],
               "baseVersionName": env["BASE_VERSION"],
               "buildNumber": int(env["BUILD_NUMBER"]),
+              "variant": "release",
+              "debuggable": False,
               "minSdk": int(env["MIN_SDK"]),
               "tag": env["TAG"],
               "apk": env["APK_NAME"],
@@ -181,11 +201,11 @@ jobs:
           with open("release-assets/latest-android.json", "w", encoding="utf-8") as f:
               json.dump(manifest, f, ensure_ascii=False, indent=2)
               f.write("\n")
-          notes = f"""Android build {env['BASE_VERSION']} build.{env['BUILD_NUMBER']} (fork-signed, 4 ABIs universal)
+          notes = f"""Android release build {env['BASE_VERSION']} build.{env['BUILD_NUMBER']} (fork-signed, 4 ABIs universal, non-debuggable, R8)
 
           - versionCode: {env['VERSION_CODE']}
           - versionName: {env['VERSION_NAME']}
-          - minSdk: {env['MIN_SDK']}
+          - variant: release (non-debuggable), minSdk: {env['MIN_SDK']}
           - APK: `{env['APK_NAME']}` ({env['SIZE']} bytes)
           - SHA-256: `{env['SHA256']}`
           - Signature (`apksigner verify --verbose --print-certs`): `{env.get('SIGNATURE_SUMMARY', '')}`
@@ -193,6 +213,9 @@ jobs:
           - Workflow run: {env['RUN_URL']}
 
           In-app update manifest: `https://github.com/{env['GITHUB_REPOSITORY']}/releases/latest/download/latest-android.json`
+
+          Upgrading: the release variant is signed with the same fork certificate as earlier fork-signed debug builds,
+          so it installs over them (in-app update / adb install -r) and keeps app data.
 
           ## Changes
 
