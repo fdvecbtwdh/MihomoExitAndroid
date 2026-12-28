@@ -301,7 +301,11 @@ size/minSdk 等）、按 versionCode 比较、APK URL 兜底推断、SHA-256、�
   2 个启用域名）、`Patrol now`、模式 Off（首页卡片隐藏、hosts 不应用）、模式 Auto（+60s `timer patrol starting` →
   `checked 2 auto pin(s): keep 2`，真实切换 `184.32.88.59 → 20.230.135.129` 后首页/设置页自动更新）；首页快捷
   `Scan & pin` / `Patrol now`；详情页（模式说明、目标下拉回显、禁用域名 pin 标注 `Not applied (host not enabled)`）；详见 docs
-  「第三阶段：UI 重构」。
+  「第三阶段：UI 重构」。独立审查后修复（`30461934`、`17c74c17`、`dc0d5cd5`）：内核未加载时 pin 一律显示未校验（不再误报
+  `Not active`）；扫描/巡检失败回滚只回滚 pins、保留并发修改的 v3 设置；设置页连续快速勾选不丢更新（pending 集合 + CheckBox
+  原地更新）；详情页 Generic 表单字段持久化为全局目标。CI：run `52289556279` → Release `android-v2.11.39-build.20`
+  （`versionCode 211059`、APK 131,974,192 B、sha256 `cce1c7c3…f60662`，`apksigner` v1/v2/v3=true + 证书一致、`aapt2` 无
+  `application-debuggable`），AVD 上覆盖安装 build.20 后首页卡片/设置页/详情页正常。
 - 完整命令原文、输出与未验证项见 `docs/exit-ip-picker-android.md`。
 
 ### 已知限制
