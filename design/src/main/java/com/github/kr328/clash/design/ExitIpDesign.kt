@@ -328,7 +328,25 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
         val input = when (key) {
             TARGET_EHENTAI -> ExitIpTargetInput(id = EXIT_IP_EHENTAI_TARGET.id, url = EXIT_IP_EHENTAI_TARGET.url)
             TARGET_HANIME1 -> ExitIpTargetInput(id = EXIT_IP_HANIME1_TARGET.id, url = EXIT_IP_HANIME1_TARGET.url)
-            TARGET_GENERIC -> ExitIpTargetInput(id = EXIT_IP_GENERIC_TARGET.id, url = EXIT_IP_GENERIC_TARGET.url)
+            TARGET_GENERIC -> {
+                // Persist the (possibly edited) generic form values so home/settings agree with the scan target.
+                val url = textOf(binding.customUrlInput).ifEmpty { EXIT_IP_GENERIC_TARGET.url }
+                if (!isValidHttpUrl(url)) {
+                    ExitIpTargetInput(id = EXIT_IP_GENERIC_TARGET.id, url = EXIT_IP_GENERIC_TARGET.url)
+                } else {
+                    ExitIpTargetInput(
+                        id = EXIT_IP_GENERIC_TARGET.id,
+                        name = textOf(binding.customNameInput).ifEmpty { EXIT_IP_GENERIC_TARGET.name },
+                        url = url,
+                        bannedKeywords = splitKeywords(binding.customBannedInput.text?.toString()),
+                        okKeywords = splitKeywords(binding.customOkInput.text?.toString()),
+                        blockedKeywords = splitKeywords(binding.customBlockedInput.text?.toString()),
+                        okStatuses = parseStatuses(binding.customStatusesInput.text?.toString()),
+                        followRedirects = binding.followRedirectsSwitch.isChecked,
+                        cfChallengeDetection = binding.cfDetectionSwitch.isChecked,
+                    )
+                }
+            }
             else -> selectedPreset()?.let { exitIpPresetToTargetInput(it) } ?: return
         }
         requests.trySend(Request.SetTarget(input))
@@ -966,6 +984,8 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
         launch {
             val target = buildTargetInput() ?: return@launch
             updateTargetHint(selectedTargetKey)
+            // The generic target form is editable: persist the values actually used for the scan.
+            if (selectedTargetKey == TARGET_GENERIC) requests.trySend(Request.SetTarget(target))
             requests.trySend(Request.Scan(node, target, timeout, workers))
         }
     }
@@ -978,6 +998,7 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
         launch {
             val target = buildTargetInput() ?: return@launch
             updateTargetHint(selectedTargetKey)
+            if (selectedTargetKey == TARGET_GENERIC) requests.trySend(Request.SetTarget(target))
             requests.trySend(Request.ScanAll(target, timeout, workers))
         }
     }

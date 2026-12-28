@@ -64,6 +64,12 @@ class ExitIpSettingsDesign(context: Context) : Design<ExitIpSettingsDesign.Reque
     private var renderedTargetLabels: List<String> = emptyList()
     private var selectedTargetKey: String = KEY_GENERIC
 
+    /**
+     * Optimistic enabled-host list while a SetEnabledHosts request is in flight: rapid checkbox /
+     * select-all / clear taps build on the previous local choice instead of the last snapshot.
+     */
+    private var pendingEnabledHosts: List<String>? = null
+
     private val timeFormat = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
 
     init {
@@ -135,9 +141,11 @@ class ExitIpSettingsDesign(context: Context) : Design<ExitIpSettingsDesign.Reque
         val result = try {
             exitIpJson.decodeFromString<ExitIpResult>(json)
         } catch (e: Exception) {
+            pendingEnabledHosts = null
             showToast(e.message ?: "Invalid response", ToastDuration.Long)
             return null
         }
+        if (!result.ok) pendingEnabledHosts = null
         result.snapshot?.let { render(it) }
         if (!result.ok) {
             showToast(result.error.ifBlank { context.getString(R.string.exit_ip_request_failed) }, ToastDuration.Long)
@@ -147,6 +155,9 @@ class ExitIpSettingsDesign(context: Context) : Design<ExitIpSettingsDesign.Reque
 
     fun render(next: ExitIpSnapshot) {
         snapshot = next
+        if (pendingEnabledHosts != null && next.enabledHosts == pendingEnabledHosts) {
+            pendingEnabledHosts = null
+        }
         renderMode()
         renderPatrol()
         renderTargets()
@@ -182,7 +193,7 @@ class ExitIpSettingsDesign(context: Context) : Design<ExitIpSettingsDesign.Reque
         val mode = snapshot.mode
         val job = snapshot.autoJob
         val busy = snapshot.autoJob.state == "running" || snapshot.patrol.running
-        val enabledInConfig = configHosts().count { it.first in snapshot.enabledHosts.toSet() }
+        val enabledInConfig = configHosts().count { it.first in currentEnabledHosts().toSet() }
 
         binding.intervalInput.isEnabled = mode != EXIT_IP_MODE_OFF
         binding.applyIntervalButton.isEnabled = mode != EXIT_IP_MODE_OFF && job.state != "running"
@@ -227,6 +238,9 @@ class ExitIpSettingsDesign(context: Context) : Design<ExitIpSettingsDesign.Reque
 
     private fun configHosts(): List<Pair<String, List<String>>> = groupExitIpNodesByHost(snapshot.nodes)
 
+    /** Enabled hosts as currently shown (includes a pending local toggle that has not returned yet). */
+    private fun currentEnabledHosts(): List<String> = pendingEnabledHosts ?: snapshot.enabledHosts
+
     private fun filteredHosts(): List<Pair<String, List<String>>> {
         val all = configHosts()
         val q = searchText.trim().lowercase()
@@ -238,7 +252,7 @@ class ExitIpSettingsDesign(context: Context) : Design<ExitIpSettingsDesign.Reque
 
     private fun rebuildHosts() {
         val all = configHosts()
-        val enabledSet = snapshot.enabledHosts.toSet()
+        val enabledSet = currentEnabledHosts().toSet()
         val enabledInConfig = all.count { it.first in enabledSet }
         val filtered = filteredHosts()
 
@@ -277,20 +291,26 @@ class ExitIpSettingsDesign(context: Context) : Design<ExitIpSettingsDesign.Reque
         }
     }
 
+    private fun submitEnabledHosts(next: List<String>) {
+        if (next == currentEnabledHosts()) return
+        pendingEnabledHosts = next
+        renderPatrol()
+        rebuildHosts()
+        requests.trySend(Request.SetEnabledHosts(next))
+    }
+
     private fun onHostToggled(host: String, checked: Boolean) {
-        val next = LinkedHashSet(snapshot.enabledHosts)
+        val next = LinkedHashSet(currentEnabledHosts())
         if (checked) next.add(host) else next.remove(host)
-        if (next.toList() == snapshot.enabledHosts) return
-        requests.trySend(Request.SetEnabledHosts(next.toList()))
+        submitEnabledHosts(next.toList())
     }
 
     private fun setFilteredEnabled(enabled: Boolean) {
         val hosts = filteredHosts().map { it.first }
         if (hosts.isEmpty()) return
-        val next = LinkedHashSet(snapshot.enabledHosts)
+        val next = LinkedHashSet(currentEnabledHosts())
         if (enabled) next.addAll(hosts) else next.removeAll(hosts.toSet())
-        if (next.toList() == snapshot.enabledHosts) return
-        requests.trySend(Request.SetEnabledHosts(next.toList()))
+        submitEnabledHosts(next.toList())
     }
 
     // ---------------------------------------------------------------- global probe target

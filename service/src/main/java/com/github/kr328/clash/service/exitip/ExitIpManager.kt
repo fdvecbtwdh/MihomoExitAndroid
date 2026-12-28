@@ -466,9 +466,13 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
         } catch (e: Exception) {
             val originalError = errorMessage(e)
             try {
-                pinsStore.saveStore(previousStore)
+                // Roll back pins/items only: settings (mode / enabled hosts / target / interval) may
+                // have been changed by the user while this reload was in flight.
+                val latest = pinsStore.loadStore()
+                val rolled = latest.copy(pins = previousStore.pins, items = previousStore.items)
+                pinsStore.saveStore(rolled)
                 val meta = ExitIpCoreLoader.configMeta(profileDir)
-                ExitIpCoreLoader.loadProfileWithPinsLocked(profileDir, effectiveExitIpPins(previousStore), meta)
+                ExitIpCoreLoader.loadProfileWithPinsLocked(profileDir, effectiveExitIpPins(rolled), meta)
                 restoreSelectors(before, uuid)
                 egressCache = EgressCache("", 0L)
             } catch (rollbackError: Exception) {
@@ -1047,7 +1051,9 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
                 }
             }
             if (after.mode != before.mode || after.auto.intervalMinutes != before.auto.intervalMinutes) {
-                rescheduleScheduler()
+                // Never cancel the scheduler coroutine while a patrol round is in flight: the loop
+                // re-reads mode / interval after the round and re-arms itself.
+                if (!patrolRunning) rescheduleScheduler()
             }
             Log.i(
                 "exit-ip: settings updated: mode=${after.mode} interval=${after.auto.intervalMinutes} " +
@@ -1313,7 +1319,13 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
                 Log.i("exit-ip: patrol: hot-reloaded core after switching ${switchedHosts.joinToString(", ")}")
             } catch (e: Exception) {
                 val text = "$summary; reload failed: ${errorMessage(e)}"
-                val rolled = previous.copy(auto = previous.auto.copy(lastRunAt = finishedAt, lastResult = text))
+                // Roll back pins/items only and keep the latest settings (mode / enabled / target / interval).
+                val latest = pinsStore.loadStore()
+                val rolled = latest.copy(
+                    pins = previous.pins,
+                    items = previous.items,
+                    auto = latest.auto.copy(lastRunAt = finishedAt, lastResult = text),
+                )
                 try {
                     pinsStore.saveStore(rolled)
                 } catch (ignored: Exception) {
@@ -1406,7 +1418,9 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
                 try {
                     runPatrolSafely("timer")
                 } finally {
-                    nextPatrolAt = System.currentTimeMillis() + intervalMs
+                    // Re-read the interval: it may have been changed while the round was running.
+                    nextPatrolAt = System.currentTimeMillis() +
+                        clampExitIpIntervalMinutes(pinsStore.loadStore().auto.intervalMinutes) * 60_000L
                 }
             } catch (e: CancellationException) {
                 throw e
