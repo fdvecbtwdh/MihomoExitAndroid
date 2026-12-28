@@ -596,9 +596,11 @@ debug 变体改为 **release 变体**（非 debuggable、R8 + resource shrinking
     `TunInterface.markSocket`/`querySocketUid`、`FetchCallback.report`/`complete`、`LogcatInterface.received`、
     `ClashException.<init>`、`Content.open`）
   - `-keepattributes SourceFile,LineNumberTable` + `-renamesourcefileattribute SourceFile`（release 保留可读行号堆栈）
-- 其它反射/隐式入口在 release 变体上逐项回归正常：dataBinding（exit-ip 页面、Settings 各页渲染正常）、Room（订阅/策略组
-  数据可见）、`Resources.getIdentifier` 类资源（`launch_name` 等）、AIDL binder（`RemoteService`/`ClashManager` 的 Exit IP
-  全部接口）、Go 内核桥接（VPN/内核加载/探测/重载/`hosts` 合并）、`FileProvider`（应用内更新拉起系统安装器）。
+- 其它隐式入口在 release 变体上逐项回归正常：dataBinding（exit-ip 页面、Settings 各页渲染正常）、Room 数据库
+  （`Imported`/`Pending`/`Selection`，订阅导入/列表/激活正常）、按类名构造的 Intent（`setClassName(…,
+  ExternalControlActivity::class.java.name)`）、AIDL binder（`RemoteService`/`ClashManager` 的 Exit IP 全部接口）、
+  Go 内核桥接（VPN/内核加载/探测/重载/`hosts` 合并）、`FileProvider`（应用内更新拉起系统安装器）。
+  代码里没有 `Resources.getIdentifier` / `Class.forName` 之类的动态反射入口（全仓 grep 确认）。
   R8 仍会做 class merging（dex 里如 `ExitIpManager.pinsStore` 字段类型被并进某个库类名下），不影响行为。
 
 ### 构建与产物
@@ -932,10 +934,12 @@ Release 的 `latest-android.json` 解码 + versionCode 比较正常；启动 VPN
 ## 收尾 / UAT 交接信息（2026-12-28，release 变体）
 
 - 当前正式发布物：GitHub Release 的 release 变体 APK（fork 签名 v1+v2+v3、非 debuggable、R8）：
-  `mihomoexit-android-2.11.39-build.<run>.Alpha.apk`（如 build.14：131,905,873 字节、sha256 `45ff3f57…a6fb2`）与
-  `….apk.sha256`、`latest-android.json`（`variant: release`、`debuggable: false`、`signature: v1=true v2=true v3=true
-  cert_sha256=36c772b8…3c58cb`）。旧的 fork 签名 debug 变体（versionCode 更低）可直接被它覆盖升级（应用内更新或
-  `adb install -r`，数据保留）；上游 debug 签名的旧包必须先卸载。
+  `mihomoexit-android-2.11.39-build.<run>.Alpha.apk`（如 build.14：131,905,873 字节、sha256 `45ff3f57…a6fb2`；
+  build.15：131,905,963 字节）与 `….apk.sha256`、`latest-android.json`（`variant: release`、`debuggable: false`、
+  `signature: v1=true v2=true v3=true cert_sha256=36c772b8…3c58cb`）。旧的 fork 签名 debug 变体（versionCode 更低）可直接
+  被它覆盖升级（应用内更新或 `adb install -r`，数据保留）；上游 debug 签名的旧包必须先卸载。本节验证以 build.14 为准；
+  其后的 `a433d5b3`（`lastSkipReason` 清理 + 文档 → build.15）与本次仅文档的修正提交也会各自触发一次 CI 发布
+  （build.15、build.16…），应用行为与 build.14 相同，最新版本以 `releases/latest` 为准。
 - 本次（2026-12-28）验证用 APK 与 E2E 资产（系统临时目录，未入库）：
   - `C:\Users\gusiy\AppData\Local\Temp\opencode\rel-e2e\`：`ci-release-build.13.apk`（CI build.13，131,905,386 字节）、
     `mihomoexit-android-2.11.39-build.14.Alpha.apk`（CI build.14，131,905,873 字节，sha256 `45ff3f57…a6fb2`）、
