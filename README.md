@@ -270,6 +270,12 @@ size/minSdk 等）、按 versionCode 比较、APK URL 兜底推断、SHA-256、�
   debug→release 与 release→release 应用内升级（`D100 211139` → `R101 211140` → `R102 211141`，系统确认框 → `App installed.`，
   数据保留）、定时巡检连续多轮 keep/真实切换（`Switched 13.78.27.229 → 20.243.69.220` 等，热重载）、自动模式关→开重排、
   UNPIN / UNPIN ALL、预设删除、`SCAN ALL` 恢复 7 条 auto pin。详见 docs「Release 变体」一节。
+- release 变体后续（`ac84c807`，run `52231599156` → Release `android-v2.11.39-build.14`，`versionCode 211053`、APK
+  `mihomoexit-android-2.11.39-build.14.Alpha.apk` 131,905,873 字节、`sha256 45ff3f57…a6fb2`，本机 `apksigner` v1/v2/v3=true +
+  证书一致、`aapt2` 无 `application-debuggable`）；AVD 上装该 CI release APK：更新页对默认 GitHub 源显示
+  `Current/Latest 2.11.39-build.14.Alpha (211053)` / `You are on the latest version`，开自动模式后正好 +60s 出现
+  `timer patrol starting (interval=1 min)` → `patrol (timer) completed: checked 7 auto pin(s): keep 7`。调度器补了
+  `timer patrol skipped: <reason>`（仅状态变化一条）；docs/README 与 `lastSkipReason` 清理随后的提交再触发一次 CI（应用行为相同）。
 - 完整命令原文、输出与未验证项见 `docs/exit-ip-picker-android.md`。
 
 ### 已知限制

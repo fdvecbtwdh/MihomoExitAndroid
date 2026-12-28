@@ -662,6 +662,27 @@ buildNumber 避开 CI run_number——`D100`（debug 211139）、`R101`（releas
   `service not running`，仅在状态变化时打一条，避免长扫描刷屏）；若再出现可直接从 logcat 判断分支。另外
   `Last/Next patrol` 文案在离开页面/息屏后不会自动刷新（属于 UI 轮询时机，重新进入 Exit IP 页即刷新），与调度本身无关。
 
+（4）CI build.14（`ac84c807`，run `52231599156`，success）与收尾验证：Release `android-v2.11.39-build.14`（Latest，非
+draft/prerelease）三资产：`mihomoexit-android-2.11.39-build.14.Alpha.apk` 131,905,873 字节（SHA-256
+`45ff3f57bb5d7ce6e35ee9bfb43b04341781ccceb3463b4693021663b11a6fb2`，与 `.apk.sha256`、GitHub 资产 digest、
+`latest-android.json` 的 `sha256` 一致）、`.apk.sha256`、`latest-android.json`（`versionCode 211053`、
+`versionName 2.11.39-build.14.Alpha`、`variant: release`、`debuggable: false`、`signature: v1=true v2=true v3=true
+cert_sha256=36c772b8…3c58cb`、`commit ac84c807`、`runUrl` 指向 run 52231599156）。本机下载该 APK（经本机代理
+`127.0.0.1:7890`）复验：`apksigner verify --verbose --print-certs` → `Verifies`、v1/v2/v3=true（v3.1/v4=false）、证书
+`CN=MihomoExit, OU=MihomoExit, O=MihomoExit, C=CN` / `36c772b8…3c58cb`；`aapt2 dump badging` → `versionCode='211053'`、
+`versionName='2.11.39-build.14.Alpha'`、`minSdkVersion:'21'`、`targetSdkVersion:'35'`、无 `application-debuggable`。
+AVD test35：`adb install -r -d` 覆盖本地 R103（同 fork 证书、数据保留）→ 主界面 `mihomoexit-e2e Activated`；Exit IP 页
+快照读到 7 条 auto pin（含元数据/候选，`Unverified · core not running`）；更新页（该 APK 默认 GitHub 源，VPN 关闭）实测
+`Current version: 2.11.39-build.14.Alpha (211053)` / `Latest version: 2.11.39-build.14.Alpha (211053)` /
+`You are on the latest version` + 真实 changelog（含 `- fix(android): log exit IP timer patrol rounds and document release
+variant (ac84c807)`、`- Commit: ac84c807…`、`- Workflow run: …/runs/52231599156`、`- SHA-256: 45ff3f57…`）——release 变体对 GitHub
+Release 的 `latest-android.json` 解码 + versionCode 比较正常；启动 VPN → Running；在页面上打开自动模式（05:56:19
+`auto patrol enabled (every 1 min)`）→ 05:57:19 `timer patrol starting (interval=1 min)`（正好 +60s）→ 05:57:38
+`patrol (timer) completed: checked 7 auto pin(s): keep 7, switched 0, no usable 0, errors 0`；05:58:11 关闭自动模式。
+本次验证对象为 build.14（`ac84c807`）；独立审查（reviewer）只发现 `lastSkipReason` 在重排 / idle / 间隔变更分支未清空的
+日志去重边角（不影响调度行为），随后的文档/日志微调提交（`lastSkipReason` 清理 + 本节记录）会再触发一次 CI，其 Release 的
+应用行为与 build.14 相同。
+
 ### 后续改动须知
 
 - 新增 `@Serializable` 类：包名在 `com.github.kr328.clash` 下已被通配 keep 覆盖；放其它包需要补 keep，否则 release 下
@@ -908,38 +929,43 @@ buildNumber 避开 CI run_number——`D100`（debug 211139）、`R101`（releas
   - 本轮未在设备验证：自动扫描取消按钮的端到端、`no-usable` 分支的设备展示、hanime1 的 ok 出口（实测 2/2 被 CF 拦截）、
     真机 / arm64（release 变体已在 x86_64 模拟器上做过完整回归，CI release APK 的 arm64/32 位未在设备上运行）。
 
-## 收尾 / UAT 交接信息（2026-12-27）
+## 收尾 / UAT 交接信息（2026-12-28，release 变体）
 
-- 应用内更新 E2E 资产（临时目录 `C:\Users\gusiy\AppData\Local\Temp\opencode\update-e2e\`，未入库）：`old.apk`（build.1，
-  211040，62,082,053 字节）、`mihomoexit-android-2.11.39-build.2.apk`（build.2，211041，62,082,054 字节，SHA-256
-  `7c0b2e20…b0a6ef`）、`mihomoexit-android-2.11.39-build.3.apk`（build.3，第四轮修复，211042，62,084,124 字节，SHA-256
-  `bc0cd26f…e500a`）、`latest-android.good.json`/`latest-android.bad.json`、`serve2.py`/`serve3.py`（`python serve3.py 18080`，
-  发送后延迟 3 秒再关闭连接）、`trimmed2.yaml`、`release-check/`、`shots/`。三个 APK 均为 fork 签名、
-  `UPDATE_MANIFEST_URL=http://10.0.2.2:18080/latest-android.json`，由
-  `.\gradlew.bat :app:assembleAlphaDebug "-PbuildNumber=<1|2|3>" "-PupdateManifestUrl=http://10.0.2.2:18080/latest-android.json" -x downloadGeoFiles`
-  产出（退出码 0）。当前 `latest-android.json` 指向 build.3。
-- 可安装 APK（默认更新源为 GitHub Release）：`.\gradlew.bat :app:assembleAlphaDebug -x downloadGeoFiles` →
-  `app/build/outputs/apk/alpha/debug/mihomoexit-2.11.39-alpha-x86_64-debug.apk`（本机 x86_64，fork 签名（配置了 fork keystore 时），
-  buildNumber 0 → versionCode 211039）；或直接取 GitHub Release 资产
-  `mihomoexit-android-2.11.39-build.<run>.apk`（4 ABI universal）。
+- 当前正式发布物：GitHub Release 的 release 变体 APK（fork 签名 v1+v2+v3、非 debuggable、R8）：
+  `mihomoexit-android-2.11.39-build.<run>.Alpha.apk`（如 build.14：131,905,873 字节、sha256 `45ff3f57…a6fb2`）与
+  `….apk.sha256`、`latest-android.json`（`variant: release`、`debuggable: false`、`signature: v1=true v2=true v3=true
+  cert_sha256=36c772b8…3c58cb`）。旧的 fork 签名 debug 变体（versionCode 更低）可直接被它覆盖升级（应用内更新或
+  `adb install -r`，数据保留）；上游 debug 签名的旧包必须先卸载。
+- 本次（2026-12-28）验证用 APK 与 E2E 资产（系统临时目录，未入库）：
+  - `C:\Users\gusiy\AppData\Local\Temp\opencode\rel-e2e\`：`ci-release-build.13.apk`（CI build.13，131,905,386 字节）、
+    `mihomoexit-android-2.11.39-build.14.Alpha.apk`（CI build.14，131,905,873 字节，sha256 `45ff3f57…a6fb2`）、
+    `mihomoexit-android-2.11.39-build.100-debug.apk`（debug 211139）、`…build.101/.102/.103.Alpha.apk`（本地 release
+    211140/211141/211142，构建时 `-PupdateManifestUrl=http://10.0.2.2:18080/latest-android.json`）、`serve4.py`（本地 HTTP 源，
+    `python serve4.py 18080`）、`trimmed2.yaml`、`latest-android.json`（最后为 build.14 的 GitHub 原版 manifest）。
+  - `C:\Users\gusiy\AppData\Local\Temp\opencode\apk-inspect\`：release APK 解包与 dex 反汇编中间产物（分析 R8 用）。
+  - 本地构建/清单脚本：`C:\Users\gusiy\tools\{build-r103.ps1,make_rel_manifest.py,gradle-r10*.log}` 等。
+- 模拟器 AVD `test35`（Android 15 x86_64，未改动/未删除）：收尾时装的是 **CI Release build.14**
+  （`2.11.39-build.14.Alpha`，`versionCode=211053`，release 变体、fork 签名；`adb install -r -d` 覆盖本地 R103，数据保留），
+  已授予「允许安装未知应用」；订阅 `mihomoexit-e2e` 处于 Active；`files/clash/exit-ip-pins.json` 为 v2：
+  `auto.enabled=false`、`intervalMinutes=1`、7 条 `source:auto`（target Generic，带 candidates/延迟/最近检查；
+  pins：hkv6c→48.198.72.225、usa→20.230.246.46、hk→20.187.105.98、jp→20.243.69.220、sg→4.193.126.248、kr→3.34.99.168、
+  jpa→54.199.162.196）；`files/clash/exit-ip-presets.json` 为空（预设已删除）；`files/updates/` 为空；VPN 已停
+  （`am force-stop` 后 Stopped，无残留进程）；临时 HTTP 服务（18080）已停止；AVD 已 `adb shell sync` + `adb emu kill` 关机
+  （数据分区保留）。自动模式是关的（需要时在 Exit IP 页打开）。
+- 可安装 APK：直接取 GitHub Release 的 `mihomoexit-android-2.11.39-build.<run>.Alpha.apk`（4 ABI universal，约 132 MB）；
+  或本地构建 `--no-daemon :app:assembleAlphaRelease -PbuildNumber=<n> -x downloadGeoFiles`
+  → `app/build/outputs/apk/alpha/release/mihomoexit-<versionName>-universal-release.apk`；debug 变体
+  `:app:assembleAlphaDebug -x downloadGeoFiles` → `app/build/outputs/apk/alpha/debug/…-debug.apk`（仅调试用）。
 - 构建命令：见上「构建与运行」；`applicationId = org.mihomoexit.android`，默认启动 Activity
   `org.mihomoexit.android/com.github.kr328.clash.MainActivityAlias`。
-- 测试 profile：`C:\Users\gusiy\AppData\Local\Temp\opencode\exitip-e2e\trimmed2.yaml`（6 KB，裁剪自本机 Clash Party 配置，
-  未入库）；emulator 内已导入并设为 active（名为 `mihomoexit-e2e`）。
-- 重新导入方式：在 `C:\Users\gusiy\AppData\Local\Temp\opencode\exitip-e2e` 运行 `python serve2.py 18080`（仅监听 127.0.0.1），
-  再执行上文 deep link 命令或应用内 `New Profile → URL` 填 `http://10.0.2.2:18080/trimmed2.yaml`。
-- 模拟器：AVD `test35`（Android 15，x86_64，未改动/未删除）。E2E 时以
-  `emulator -avd test35 -no-window -no-audio -no-snapshot-save -gpu swiftshader_indirect -memory 2048` 启动，未使用 `adb reverse`
-  （模拟器经 `10.0.2.2` 访问主机回环上的临时 HTTP 服务 18080）；收尾时已 `adb emu kill` 正常关机（数据分区保留）。
-  当前 AVD 内的状态（第二阶段 E2E 收尾，`adb shell sync` 后 `adb emu kill`）：已安装 fork 签名的本机
-  `2.11.39-build.15.Alpha.debug`（`versionCode=211054`，含第二阶段功能与日志修复；期间装过 release 实验包 build.14 再用
-  debug build.15 覆盖回来，数据保留），已授予「允许安装未知应用」；`mihomoexit-e2e` 订阅处于 Active
-  （`files/imported/345e2d50-…/config.yaml` 6189 字节）；`files/clash/exit-ip-pins.json` 为 v2：`auto.enabled=true`、
-  `intervalMinutes=5`、7 条 `source:auto`（target generic、带 candidates/延迟/最近检查），pins：`hkv6c→48.198.72.225`、
-  `usa→20.230.246.46`、`hk→52.229.172.124`、`jp→20.243.69.220`、`sg→4.194.42.88`、`kr→20.194.4.73`、`jpa→20.27.64.196`；
-  `files/clash/exit-ip-presets.json` 为空（测试预设已删除）；`files/updates/` 为空；VPN 已停（force-stop，服务 Stopped），
-  无残留进程；临时 HTTP 服务（18080，`serve4.py`）与模拟器进程均已停止。注意：AVD 上现在是 fork 签名的 debug APK，若要装
-  GitHub Release 的资产（同为 fork 签名、更高 versionCode）可直接覆盖安装；若以前装过上游 debug 签名的旧 APK，需要先卸载。
-  自动模式开着的，启动 VPN 后会每 5 分钟巡检一次（不需要可先在 Exit IP 页把开关关掉）。
+- 测试 profile：`C:\Users\gusiy\AppData\Local\Temp\opencode\rel-e2e\trimmed2.yaml`（6 KB，裁剪自本机 Clash Party 配置，
+  未入库；与 `exitip-e2e\trimmed2.yaml` 同源）；emulator 内已导入并设为 active（名为 `mihomoexit-e2e`）。重新导入：在
+  `rel-e2e` 目录起本地 HTTP 服务（`python serve4.py 18080`），再执行 deep link
+  `clash://install-config?url=http://10.0.2.2:18080/trimmed2.yaml` 或应用内 `New Profile → URL`。
+- 模拟器启动：`emulator -avd test35 -no-window -no-audio -no-boot-anim -no-snapshot-load -no-snapshot-save
+  -gpu swiftshader_indirect -memory 2048`；开机后若没有网络（`ip -o addr show up` 只有 lo），执行
+  `adb shell cmd wifi connect-network AndroidWifi open` 后等约 30 秒。模拟器经 `10.0.2.2` 访问主机回环上的临时 HTTP 服务
+  （18080），未使用 `adb reverse`。
 - 注意：不同启动方式下 `BaseActivity` 的 insets 会让页面整体上下偏移约 70px（Save 按钮约在 y=212 或 y=142），UAT 请按实际
-  界面位置点击，不要依赖固定坐标。
+  界面位置点击，不要依赖固定坐标；`uiautomator dump` 给出的按钮若落在顶部工具栏区域（约 y < 250）会被工具栏挡住点不到
+  （例如 Pinned exit IPs 一行的 `UNPIN ALL`），先把页面滚到按钮位于屏幕中部再点。

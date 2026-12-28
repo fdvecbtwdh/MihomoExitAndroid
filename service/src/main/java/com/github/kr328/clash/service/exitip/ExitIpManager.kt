@@ -1147,6 +1147,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
             schedulerJob = null
         }
         nextPatrolAt = 0L
+        lastSkipReason = null
         ensureScheduler()
     }
 
@@ -1162,6 +1163,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
                 val auto = pinsStore.loadStore().auto
                 if (!auto.enabled) {
                     nextPatrolAt = 0L
+                    lastSkipReason = null
                     delay(SCHEDULER_IDLE_POLL_MS)
                     continue
                 }
@@ -1178,6 +1180,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
                 }
                 if (clampExitIpIntervalMinutes(latest.intervalMinutes) * 60_000L != intervalMs) {
                     nextPatrolAt = 0L
+                    lastSkipReason = null
                     continue
                 }
                 if (patrolRunning || isScanBusy()) {
