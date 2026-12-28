@@ -861,6 +861,52 @@ Release 的 `latest-android.json` 解码 + versionCode 比较正常；启动 VPN
   另在自审中修掉两处定时任务竞态：扫描/巡检写回 store 时不再用开始时读到的 auto 设置覆盖运行期间被 `setAuto` 改过的
   enabled/intervalMinutes（改为写回前重新读取）。
 
+## 第三阶段：UI 重构（设置只做配置 / 首页卡片 / 详情页）
+
+目标：手机版 Exit IP 页面太「重」。改为 **设置里只做配置/启停/模式选择**、**启用的配置显示在首页**、**首页显示当前节点 / 当前出口 IP / 状态**，把扫描、结果、固定、预设编辑等操作收进「出口 IP 详情」页。
+
+### 交互模型
+
+- **模式（三选一，持久化）**：`自动`（自动扫描/自动固定 + 定时巡检与自动切换）/ `手动`（不自动巡检，保留手动扫描与固定）/ `关闭`（出口 IP 停用：不应用固定 hosts、不巡检、首页不显示卡片）。默认 `手动`。
+- **启用的配置（enabledHosts）**：当前配置中 `server` 为域名的节点按域名去重；只有启用的域名会被自动扫描、固定、巡检并显示在首页。支持全选/清空/搜索。旧的 v2 数据：已有 pin 的域名默认启用。
+- **全局探测目标（target）**：E-Hentai / hanime1.me / 通用 Generic / 已保存自定义预设（缺省 Generic）。「扫描已启用配置并固定最低延迟」用全局目标；详情页的单节点扫描/全部扫描仍可用页面上的目标下拉（选择内置/预设时同步写入全局目标）。
+- **巡检与动作**：间隔 1–60 分钟（默认 5）、`立即巡检`、`扫描已启用配置并固定最低延迟`，并显示最近/下次巡检摘要。
+- **首页卡片（MainActivity）**：仅模式≠关闭时显示。标题 + 模式标签（`自动 · 每 N 分钟` / `手动`）；**当前节点**（主策略组优先 `🚀 节点选择`，跟随嵌套选择；由自动组选中的标注 `自动选择`）；**当前出口 IP** + 状态徽标（`生效中` / `未生效` / `未校验` / `未校验（内核未运行）` / `无可用 IP` / `未固定`）+ 来源（手动固定/自动固定/直连）+ 延迟/最近检查；巡检/扫描摘要；**启用的配置列表**（`节点 · 域名简称` → `固定 IP · 状态 · 自动/手动`，未固定显示 `未固定`，点击进详情）；快捷操作 `立即巡检`（自动模式）/ `扫描并固定`（手动模式）、`配置`（→ 设置页）、`详情`（→ 详情页）；无启用配置时显示引导 + `去设置启用配置`。
+- **设置 → 出口 IP（`ExitIpSettingsActivity` / `ExitIpSettingsDesign` / `design_exit_ip_settings.xml`）**：只剩配置——模式单选 + 说明、巡检间隔 + `APPLY INTERVAL`、`PATROL NOW`、`SCAN ENABLED & PIN LOWEST LATENCY`、巡检摘要、启用的配置（`SELECT ALL` / `CLEAR` / 搜索 / 复选行，带 `Pinned <ip>` / `Not pinned`）、全局目标下拉 + 提示 + `TARGETS & PRESETS MANAGEMENT…`（→ 详情页）、`EXIT IP DETAILS (SCAN / PIN / RESULTS)`。
+- **出口 IP 详情（原 `ExitIpActivity` / `ExitIpDesign`）**：保留原有全部操作——节点选择/单节点扫描/取消、`SCAN ENABLED CONFIGS & AUTO-PIN`（原「扫描全部节点」按钮，现在只处理启用域名）、探测结果表（IP/出口校验/延迟/判定/固定）、固定列表（生效中/未生效/未校验 + 自动/手动 + 目标/延迟/最近检查/切换原因 + 未启用域名标注 `未生效（域名未启用）`）、`PATROL NOW`（仅自动模式可用）、`PIN`/`UNPIN`/`UNPIN ALL`、探测目标/预设编辑/快捷生成（`FETCH & INSPECT`）/Cloudflare 开关。自动模式开关与间隔输入从详情页移除，改为只读说明 `Mode: … · change it in Settings → Exit IP`。
+
+### 数据（`exit-ip-pins.json` v3）与行为
+
+- 文件结构：`{ version: 3, mode: "auto"|"manual"|"off", enabledHosts: ["<domain>", …], target: {…}?, auto: {…}, pins: { host: ip }, items: { host: meta } }`（`auto.enabled` 仍写出，等于 `mode == "auto"`；`target` 缺省 = Generic）。
+- 迁移（`parseExitIpPinStore`）：无 `mode` 字段的 v1/v2 → `auto.enabled == true` 为 `自动`，否则 `手动`；无 `enabledHosts` 字段 → 已有 pin 的域名默认启用；`enabledHosts` 存在但损坏（非数组）→ 回退为已有 pin 的域名；`enabledHosts: []` 是合法的「全部不启用」。`mode` 非法值同样回退到 `auto.enabled`/`手动`。
+- 生效固定（`effectiveExitIpPins`）：`mode == off` → 不应用任何 pin；`auto`/`manual` → 只应用「启用的域名 ∩ pins」。未启用域名的 pin 保留在文件中但不应用、不巡检、不覆盖、不删除；详情页能看到并显示 `未生效（域名未启用）`。
+- 手动 `PIN`（详情页）：要求模式≠关闭（否则报错提示先在设置里开启）；会同时把该域名加入 `enabledHosts`（否则 pin 不会生效）。`UNPIN` / `UNPIN ALL` 不改 `enabledHosts`。
+- 自动扫描（`scanAll`：设置页/首页的「扫描已启用配置并固定最低延迟」与详情页 `SCAN ENABLED CONFIGS & AUTO-PIN`）：只处理启用的域名；没有启用配置时报错提示；目标取「请求显式目标 → 全局目标 → Generic」。模式为关闭时拒绝并提示。
+- 定时巡检（`schedulerLoop` / `runPatrolRound`）：只在 `mode == auto` 运行；只巡检启用域名里的 `source=auto` pin；汇总只统计这些域名。
+- 模式/启用/目标/间隔统一走 `applyExitIpSettings`：写文件；当「生效固定集合」变化（切到/切出关闭、启用/禁用带 pin 的域名、手动 pin 新域名）时立即重载内核（热更新 hosts，失败回滚）；模式或间隔改变时重排调度器。
+
+### IPC / 纯函数 / 单测
+
+- `IClashManager` 新增（旧接口保持）：`exitIpHome()`（首页卡片视图 `ExitIpHomeView`，不抛异常）、`exitIpSetMode(ExitIpSetModeRequest{mode?, intervalMinutes?})`、`exitIpSetEnabledHosts(ExitIpSetEnabledHostsRequest{hosts})`、`exitIpSetTarget(ExitIpSetTargetRequest{target})`；`ExitIpResult` 增加 `home`；`ExitIpSnapshot` 增加 `mode` / `enabledHosts` / `target`；`ExitIpPinView` 增加 `enabled`；`ExitIpHomeView` / `ExitIpHomeItem` 为首页视图模型。旧的 `exitIpSetAuto` 保留（enabled=true→auto，false→manual）。
+- 纯函数（`ExitIpPure.kt`）：`normalizeExitIpMode` / `migrateExitIpMode` / `sanitizeExitIpEnabledHosts` / `effectiveExitIpPins` / `globalExitIpTarget` / `exitIpTargetToInput` / `exitIpPresetToTargetInput` / `resolveExitIpHomeNode` / `deriveExitIpHomeState` / `deriveExitIpHomeItemState`（状态常量 `EXIT_IP_HOME_STATE_*`、`EXIT_IP_MODE_*`）。
+- 新增单测 `ExitIpHomeSettingsTest`（18 个）：模式归一化/迁移（v2 auto/pins → auto/manual、v3 空 enabledHosts 保留、损坏 enabledHosts 回退、v3 往返、enabledHosts 清洗/去重/上限）、`effectiveExitIpPins`（off/禁用/启用/空 mode）、目标 input 往返（内置/Generic/自定义/预设）、`resolveExitIpHomeNode`（优先主组/嵌套自动组标注/兜底/空）、`deriveExitIpHomeState` 与 `deriveExitIpHomeItemState` 全部状态。原有 84 个单测保持通过（仅 `savesV2StoreAndRoundTrips` 按 v3 结构更新断言：version 3 + mode/enabledHosts）→ 共 102 个。
+
+### 验证记录（2026-12-28，Windows + AVD test35，debug build.200 / build.201）
+
+- 单测：`.\gradlew.bat --console=plain :service:testAlphaDebugUnitTest :app:testAlphaDebugUnitTest` → BUILD SUCCESSFUL（102/102 通过：service 92 + app 10）。
+- 构建：`.\gradlew.bat --console=plain :app:assembleAlphaDebug "-PbuildNumber=200" -x downloadGeoFiles` → BUILD SUCCESSFUL；修掉两处后 `-PbuildNumber=201` 再构建安装（设置页自动模式 3 秒轮询刷新；目标下拉程序化选中不误发 SetTarget）。
+- **旧数据迁移**：AVD 上原有 v2 数据（`auto.enabled=false`、7 条 auto pin、`intervalMinutes=1`）→ 装新包启动：首页卡片显示 `Manual`、`Enabled configs (7)`、7 条配置行（`节点 · hkv6c → 48.198.72.225 · Pinned (auto) · Unverified · core not running`）；`exit-ip-pins.json` 变 v3：`mode: "manual"`、`enabledHosts`=7 个已固定域名、`target: generic`、`auto.enabled: false`，pins/items 保留。
+- **首页卡片**：Stop 时 当前节点 `—`、当前出口 IP `—` + `未校验（内核未运行）`；启动 VPN（Tap to start）→ 当前节点 `🚀 节点选择 → 🇲🇾马来-A(通用)`、当前出口 IP `48.198.72.225` + `生效中` + `Pinned (auto) · 715 ms · checked 12-28 05:57`；启用的配置逐行显示 IP/状态/来源。在 Proxy 页切节点到 `🇺🇸美国-A(通用)` 后回首页：当前节点 `🚀 节点选择 → 🇺🇸美国-A(通用)`、出口 IP 变其 pin `184.32.88.59` `生效中`，hkv6c 行 `未校验`、usa 行 `生效中`（随切节点刷新）。
+- **设置 → 出口 IP**：模式单选（Auto/Manual/Off）+ 说明、间隔 `1` + APPLY、`PATROL NOW`、`SCAN ENABLED & PIN LOWEST LATENCY`、摘要、`Enabled configs (7/10)` + `SELECT ALL`/`CLEAR`/搜索、复选行（节点 + `域名 · Pinned <ip>|Not pinned`）、`Probe target` 下拉（Generic）+ 提示、`TARGETS & PRESETS MANAGEMENT…`、`EXIT IP DETAILS (SCAN / PIN / RESULTS)`。
+  - 勾选切换：取消 usa → `settings updated: mode=manual interval=1 enabled=6`、标题 `(6/10)`；`SELECT ALL` → 10/10；`CLEAR` → 0/10（立即重载去掉全部 hosts，首页变 `No enabled configs yet…` + `ENABLE IN SETTINGS`）；再勾 hkv6c、usa → 2/10。
+  - 目标：改 hanime1.me → `target=hanime1.me`（下拉/提示同步）；改回 Generic（`target=Generic`）。
+  - `SCAN ENABLED & PIN LOWEST LATENCY`（manual、2 个启用域名、Generic）：只扫描这 2 个域名 → `auto scan done: 2/2 domains, 2 auto-pinned, hosts hot-reloaded`（hkv6c→85.211.252.211、usa→184.32.88.59），首页立即显示新 pin（`生效中` / `未校验`）。
+  - 模式 `Off`：`mode=off`，内核重载去掉 hosts、首页卡片隐藏（主界面恢复原布局）；设置页提示 `Off: pinned hosts are not applied, nothing is scanned or patrolled, and the home screen card is hidden.`；文件保留 pins/items/enabledHosts。
+  - 模式 `Auto`：`mode=auto interval=1`；60 秒后 `timer patrol starting (interval=1 min)` → `patrol (timer) completed: checked 2 auto pin(s): keep 2`（只巡检启用的 2 个 auto pin）；自动模式下页面每 3 秒自动刷新 `Last patrol/Next patrol`；下一轮真实切换 `switched 184.32.88.59 -> 20.230.135.129 (… switching to cached candidate)` + `hot-reloaded core after switching`，首页与设置页均自动更新为新 IP（当前出口 IP `20.230.135.129` `生效中`）；`PATROL NOW`（设置页/首页/详情页）自动模式可用（`patrol (manual) completed: checked 2 auto pin(s): keep 2`），手动模式禁用/提示。
+- **详情页**：`Mode: Auto (auto scan + timed patrol) · change it in Settings → Exit IP`、`SCAN ENABLED CONFIGS & AUTO-PIN`、`PATROL NOW`；探测目标下拉为已持久化的 Generic；固定列表 7 条，禁用域名的行显示 `未生效（域名未启用） · 来源 自动 · …`；原有扫描/结果/固定/预设编辑/快捷生成代码路径未改。
+- **首页快捷操作**：自动模式按钮 `PATROL NOW`（手动巡检成功）；手动模式按钮 `SCAN & PIN` → 只扫描 2 个启用域名并自动固定（`auto scan done: 2/2 domains, 2 auto-pinned`）。
+- **切模式即时生效**：Off ↔ Manual ↔ Auto 切换时 `applyExitIpSettings` 即时重载内核 hosts / 重排调度器（`settings updated` + `Initial configuration complete` 成对出现）。
+
 ## 已知限制
 
 - **扫描会短暂重载内核**：Android 端内核是进程内 `.so`，没有独立临时内核进程，扫描时临时把克隆节点 + mixed listeners 加进
@@ -930,6 +976,15 @@ Release 的 `latest-android.json` 解码 + versionCode 比较正常；启动 VPN
     （最多 3 次重定向），正文上限 64 KB，不执行 JS，不做浏览器指纹伪装。
   - 本轮未在设备验证：自动扫描取消按钮的端到端、`no-usable` 分支的设备展示、hanime1 的 ok 出口（实测 2/2 被 CF 拦截）、
     真机 / arm64（release 变体已在 x86_64 模拟器上做过完整回归，CI release APK 的 arm64/32 位未在设备上运行）。
+
+- **第三阶段（UI 重构）的限制**：
+  - 首页卡片「当前节点」在服务未运行（内核未加载）时回退到本地 `SelectionDao` 记录，策略组从未经应用改选过时显示 `—`；启动 VPN/代理服务后显示实际选中项。
+  - 首页卡片可见时每 3 秒刷新一次 `exitIpHome`（自动模式/手动模式均轮询）；当前出口 IP 走内核本地端口请求 ipify，沿用 10 秒缓存；内核未运行时不发网。
+  - 「启用的配置」列举当前 profile 中 `server` 为域名的节点；不在当前 profile 的启用项保留在文件里但不显示/不处理（切回对应 profile 恢复）。
+  - 模式/启用项/目标改动会即时重载内核（改 hosts），现有连接短暂中断（同扫描/固定）；每个勾选触发一次重载（实测 2 个域名毫秒级完成）。
+  - 详情页的自动模式开关与间隔输入已移除（统一到设置页）；`exitIpSetAuto` 旧 IPC 保留兼容。
+  - 首页卡片的 enabled configs 行未做折叠（启用很多域名时卡片会较长，可滚动）。
+  - 本轮 E2E 用本地 debug 构建（build.200/201）；CI release 构建（见收尾）做了安装与首页/设置/详情页冒烟。
 
 ## 收尾 / UAT 交接信息（2026-12-28，release 变体）
 

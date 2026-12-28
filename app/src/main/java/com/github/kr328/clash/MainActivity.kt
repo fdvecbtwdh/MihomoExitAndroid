@@ -17,11 +17,14 @@ import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.common.util.ticker
 import com.github.kr328.clash.design.MainDesign
 import com.github.kr328.clash.design.ui.ToastDuration
+import com.github.kr328.clash.design.util.showExceptionToast
 import com.github.kr328.clash.util.startClashService
 import com.github.kr328.clash.util.stopClashService
 import com.github.kr328.clash.util.withClash
 import com.github.kr328.clash.util.withProfile
 import com.github.kr328.clash.core.bridge.*
+import com.github.kr328.clash.service.exitip.ExitIpAutoScanRequest
+import com.github.kr328.clash.service.exitip.exitIpJson
 import com.github.kr328.clash.update.UpdateCenter
 import com.github.kr328.clash.update.UpdateManifest
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -66,6 +69,7 @@ class MainActivity : BaseActivity<MainDesign>() {
         design.fetch()
 
         val ticker = ticker(TimeUnit.SECONDS.toMillis(1))
+        var tickCount = 0L
 
         while (isActive) {
             select<Unit> {
@@ -111,14 +115,45 @@ class MainActivity : BaseActivity<MainDesign>() {
                             startActivity(HelpActivity::class.intent)
                         MainDesign.Request.OpenAbout ->
                             design.showAbout(queryAppVersionName())
+                        MainDesign.Request.OpenExitIpDetails ->
+                            startActivity(ExitIpActivity::class.intent)
+                        MainDesign.Request.OpenExitIpSettings ->
+                            startActivity(ExitIpSettingsActivity::class.intent)
+                        MainDesign.Request.ExitIpQuickAction -> {
+                            try {
+                                val json = if (design.exitIpAutoMode) {
+                                    withClash { exitIpPatrolNow() }
+                                } else {
+                                    val payload = exitIpJson.encodeToString(
+                                        ExitIpAutoScanRequest.serializer(),
+                                        ExitIpAutoScanRequest()
+                                    )
+                                    withClash { exitIpScanAll(payload) }
+                                }
+                                design.applyExitIpHome(json)
+                                refreshExitIpHome(design)
+                            } catch (e: Exception) {
+                                design.showExceptionToast(e)
+                            }
+                        }
                     }
                 }
-                if (clashRunning) {
-                    ticker.onReceive {
-                        design.fetchTraffic()
-                    }
+                ticker.onReceive {
+                    tickCount++
+                    if (clashRunning) design.fetchTraffic()
+                    // Exit IP home card: refresh every 3 s while visible (10 s egress cache in the
+                    // service keeps the network probe cheap); also refreshed on lifecycle events.
+                    if (tickCount % 3 == 0L) refreshExitIpHome(design)
                 }
             }
+        }
+    }
+
+    private suspend fun refreshExitIpHome(design: MainDesign) {
+        try {
+            design.applyExitIpHome(withClash { exitIpHome() })
+        } catch (e: Exception) {
+            // Keep the last rendered card; the main screen must stay usable without the service.
         }
     }
 
@@ -138,6 +173,8 @@ class MainActivity : BaseActivity<MainDesign>() {
         withProfile {
             setProfileName(queryActive()?.name)
         }
+
+        refreshExitIpHome(this)
     }
 
     private suspend fun MainDesign.fetchTraffic() {

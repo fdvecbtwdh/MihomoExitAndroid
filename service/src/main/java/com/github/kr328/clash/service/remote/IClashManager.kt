@@ -37,4 +37,10 @@ interface IClashManager {
     suspend fun exitIpSavePreset(request: String): String
     suspend fun exitIpDeletePreset(request: String): String
     suspend fun exitIpInspectTarget(request: String): String
+
+    // Home screen card + v3 settings (mode / enabled hosts / global target).
+    suspend fun exitIpHome(): String
+    suspend fun exitIpSetMode(request: String): String
+    suspend fun exitIpSetEnabledHosts(request: String): String
+    suspend fun exitIpSetTarget(request: String): String
 }

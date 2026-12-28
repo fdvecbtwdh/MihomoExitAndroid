@@ -18,6 +18,8 @@ import com.github.kr328.clash.service.exitip.EXIT_IP_EHENTAI_TARGET
 import com.github.kr328.clash.service.exitip.EXIT_IP_GENERIC_TARGET
 import com.github.kr328.clash.service.exitip.EXIT_IP_HANIME1_TARGET
 import com.github.kr328.clash.service.exitip.EXIT_IP_MAX_TIMEOUT_S
+import com.github.kr328.clash.service.exitip.EXIT_IP_MODE_AUTO
+import com.github.kr328.clash.service.exitip.EXIT_IP_MODE_OFF
 import com.github.kr328.clash.service.exitip.EXIT_IP_MAX_WORKERS
 import com.github.kr328.clash.service.exitip.EXIT_IP_MIN_TIMEOUT_S
 import com.github.kr328.clash.service.exitip.ExitIpAutoDomainResult
@@ -36,6 +38,7 @@ import com.github.kr328.clash.service.exitip.ExitIpTargetInspectResult
 import com.github.kr328.clash.service.exitip.exitIpJobMatchesNode
 import com.github.kr328.clash.service.exitip.exitIpJson
 import com.github.kr328.clash.service.exitip.exitIpPinDisplay
+import com.github.kr328.clash.service.exitip.exitIpPresetToTargetInput
 import com.github.kr328.clash.service.exitip.isExitIpResultUsable
 import com.github.kr328.clash.service.exitip.isValidHttpUrl
 import com.github.kr328.clash.service.exitip.summarizeExitIpJob
@@ -78,6 +81,7 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
         data class SavePreset(val input: ExitIpPresetInput) : Request()
         data class DeletePreset(val id: String) : Request()
         data class Inspect(val url: String, val timeoutSeconds: Int) : Request()
+        data class SetTarget(val target: ExitIpTargetInput) : Request()
     }
 
     private val binding = DesignExitIpBinding
@@ -95,8 +99,8 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
     private var renderedTargetLabels: List<String> = emptyList()
     private var selectedTargetKey: String = TARGET_EHENTAI
     private var updatingTargetSpinner = false
-    private var updatingAutoSwitch = false
     private var pendingSelectPresetName: String? = null
+    private var targetInitializedFromSnapshot = false
     private var pendingDeleteToast = false
 
     private val timeFormat = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
@@ -115,6 +119,7 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
                 if (key == selectedTargetKey) return
                 selectedTargetKey = key
                 applyTargetSelection(key)
+                persistTargetSelection(key)
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) {
@@ -148,24 +153,17 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
         binding.savePresetButton.setOnClickListener { requestSavePreset() }
         binding.deletePresetButton.setOnClickListener { requestDeletePreset() }
         binding.autoCancelButton.setOnClickListener { requests.trySend(Request.CancelAutoScan) }
-        binding.autoSaveIntervalButton.setOnClickListener { requestSaveInterval() }
         binding.autoScanButton.setOnClickListener { requestScanAll() }
         binding.patrolNowButton.setOnClickListener {
-            if (!snapshot.auto.enabled) {
+            if (snapshot.auto.mode != EXIT_IP_MODE_AUTO) {
                 launch { showToast(R.string.exit_ip_auto_need_enabled, ToastDuration.Short) }
             } else {
                 requests.trySend(Request.PatrolNow)
             }
         }
-        binding.autoEnabledSwitch.setOnCheckedChangeListener { _, checked ->
-            if (!updatingAutoSwitch) {
-                requests.trySend(Request.SetAuto(enabled = checked, intervalMinutes = null))
-            }
-        }
 
         binding.timeoutInput.setText(EXIT_IP_DEFAULT_TIMEOUT_S.toString())
         binding.workersInput.setText(EXIT_IP_DEFAULT_WORKERS.toString())
-        binding.autoIntervalInput.setText(snapshot.auto.intervalMinutes.toString())
         applyTargetSelection(selectedTargetKey)
     }
 
@@ -290,6 +288,50 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
         updatingTargetSpinner = true
         binding.targetSpinner.setSelection(index)
         updatingTargetSpinner = false
+    }
+
+    /** Maps the persisted global target back to a spinner key (builtin / preset / custom). */
+    private fun keyForTarget(target: ExitIpProbeTarget): String {
+        val id = target.id.trim().lowercase()
+        if (id == EXIT_IP_EHENTAI_TARGET.id && target.url == EXIT_IP_EHENTAI_TARGET.url) return TARGET_EHENTAI
+        if (id == EXIT_IP_HANIME1_TARGET.id && target.url == EXIT_IP_HANIME1_TARGET.url) return TARGET_HANIME1
+        if (id == EXIT_IP_GENERIC_TARGET.id) return TARGET_GENERIC
+        val preset = snapshot.presets.firstOrNull { it.url == target.url && it.name == target.name }
+            ?: snapshot.presets.firstOrNull { it.url == target.url }
+        if (preset != null) return "p:${preset.id}"
+        return TARGET_CUSTOM
+    }
+
+    /** First snapshot render: pick the persisted global target in the spinner (and form). */
+    private fun initTargetFromSnapshot() {
+        val target = snapshot.target ?: return
+        val key = keyForTarget(target)
+        selectedTargetKey = key
+        applyTargetSelection(key)
+        when (key) {
+            TARGET_GENERIC -> {
+                // keep the persisted generic values (url / keywords / switches) in the form
+                fillFormFromTarget(target)
+                updateTargetHint(key)
+            }
+            TARGET_CUSTOM -> {
+                fillFormFromTarget(target)
+                binding.deletePresetButton.isVisible = false
+                updateTargetHint(key)
+            }
+            else -> Unit
+        }
+    }
+
+    /** Persist the globally selected target (builtin / saved preset) for the home & settings pages. */
+    private fun persistTargetSelection(key: String) {
+        val input = when (key) {
+            TARGET_EHENTAI -> ExitIpTargetInput(id = EXIT_IP_EHENTAI_TARGET.id, url = EXIT_IP_EHENTAI_TARGET.url)
+            TARGET_HANIME1 -> ExitIpTargetInput(id = EXIT_IP_HANIME1_TARGET.id, url = EXIT_IP_HANIME1_TARGET.url)
+            TARGET_GENERIC -> ExitIpTargetInput(id = EXIT_IP_GENERIC_TARGET.id, url = EXIT_IP_GENERIC_TARGET.url)
+            else -> selectedPreset()?.let { exitIpPresetToTargetInput(it) } ?: return
+        }
+        requests.trySend(Request.SetTarget(input))
     }
 
     /**
@@ -501,6 +543,10 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
     }
 
     private fun renderTargets() {
+        if (!targetInitializedFromSnapshot) {
+            targetInitializedFromSnapshot = true
+            initTargetFromSnapshot()
+        }
         val keys = targetKeys(snapshot)
         val labels = keys.map { targetLabel(it) }
         if (keys != renderedTargetKeys || labels != renderedTargetLabels) {
@@ -601,11 +647,12 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
         binding.cancelButton.isVisible = scanning
         binding.cancelButton.isEnabled = scanning
         binding.unpinAllButton.isEnabled = !scanning && !autoScanning && !patrol && snapshot.pins.isNotEmpty()
-        binding.autoScanButton.isEnabled = !scanning && !autoScanning && !patrol && snapshot.nodes.any { it.host.isNotEmpty() }
+        val mode = snapshot.auto.mode
+        binding.autoScanButton.isEnabled = mode != EXIT_IP_MODE_OFF && !scanning && !autoScanning && !patrol &&
+            snapshot.nodes.any { it.host.isNotEmpty() }
         binding.autoCancelButton.isVisible = autoScanning
         binding.autoCancelButton.isEnabled = autoScanning
-        binding.patrolNowButton.isEnabled = snapshot.auto.enabled && !scanning && !autoScanning && !patrol
-        binding.autoSaveIntervalButton.isEnabled = !autoScanning
+        binding.patrolNowButton.isEnabled = mode == EXIT_IP_MODE_AUTO && !scanning && !autoScanning && !patrol
     }
 
     private fun updateButtons() = updatingButtons()
@@ -708,15 +755,9 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
         val patrol = snapshot.patrol
         val job = snapshot.autoJob
         val running = job.state == "running"
+        val mode = auto.mode
 
-        if (binding.autoEnabledSwitch.isChecked != auto.enabled) {
-            updatingAutoSwitch = true
-            binding.autoEnabledSwitch.isChecked = auto.enabled
-            updatingAutoSwitch = false
-        }
-        if (!binding.autoIntervalInput.hasFocus()) {
-            binding.autoIntervalInput.setText(auto.intervalMinutes.toString())
-        }
+        binding.autoModeInfo.text = context.getString(R.string.exit_ip_auto_mode_info, modeLabel(mode))
 
         binding.autoStatus.text = when {
             running -> context.getString(
@@ -736,7 +777,8 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
         }
 
         binding.patrolStatus.text = when {
-            !auto.enabled -> context.getString(R.string.exit_ip_auto_idle)
+            mode == EXIT_IP_MODE_OFF -> context.getString(R.string.exit_ip_mode_hint_off)
+            mode != EXIT_IP_MODE_AUTO -> context.getString(R.string.exit_ip_auto_idle)
             else -> {
                 val parts = ArrayList<String>()
                 if (patrol.running) parts.add(context.getString(R.string.exit_ip_patrol_running))
@@ -830,8 +872,17 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
         return listOfNotNull(status, usedBy).joinToString(" · ")
     }
 
+    private fun modeLabel(mode: String): String = context.getString(
+        when (mode) {
+            EXIT_IP_MODE_AUTO -> R.string.exit_ip_mode_auto
+            EXIT_IP_MODE_OFF -> R.string.exit_ip_mode_off
+            else -> R.string.exit_ip_mode_manual
+        }
+    )
+
     private fun pinMetaText(pin: ExitIpPinView): String {
         val parts = ArrayList<String>()
+        if (!pin.enabled) parts.add(context.getString(R.string.exit_ip_pin_meta_disabled))
         parts.add(
             context.getString(
                 R.string.exit_ip_pin_meta_source,
@@ -929,13 +980,6 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
             updateTargetHint(selectedTargetKey)
             requests.trySend(Request.ScanAll(target, timeout, workers))
         }
-    }
-
-    private fun requestSaveInterval() {
-        val raw = binding.autoIntervalInput.text?.toString()?.trim()?.toIntOrNull()
-        val minutes = (raw ?: snapshot.auto.intervalMinutes).coerceIn(1, 60)
-        binding.autoIntervalInput.setText(minutes.toString())
-        requests.trySend(Request.SetAuto(enabled = null, intervalMinutes = minutes))
     }
 
     private fun splitKeywords(text: String?): List<String> {

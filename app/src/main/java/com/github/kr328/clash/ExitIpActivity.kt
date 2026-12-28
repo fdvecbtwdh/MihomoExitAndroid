@@ -10,6 +10,7 @@ import com.github.kr328.clash.service.exitip.ExitIpPresetDeleteRequest
 import com.github.kr328.clash.service.exitip.ExitIpPresetInput
 import com.github.kr328.clash.service.exitip.ExitIpScanRequest
 import com.github.kr328.clash.service.exitip.ExitIpSetAutoRequest
+import com.github.kr328.clash.service.exitip.ExitIpSetTargetRequest
 import com.github.kr328.clash.service.exitip.ExitIpSnapshot
 import com.github.kr328.clash.service.exitip.ExitIpUnpinRequest
 import com.github.kr328.clash.service.exitip.exitIpJson
@@ -157,6 +158,13 @@ class ExitIpActivity : BaseActivity<ExitIpDesign>() {
                                     ExitIpInspectRequest(url = request.url, timeoutSeconds = request.timeoutSeconds)
                                 )
                                 withClash { exitIpInspectTarget(payload) }
+                            }
+                            is ExitIpDesign.Request.SetTarget -> {
+                                val payload = exitIpJson.encodeToString(
+                                    ExitIpSetTargetRequest.serializer(),
+                                    ExitIpSetTargetRequest(target = request.target)
+                                )
+                                withClash { exitIpSetTarget(payload) }
                             }
                         }
                         val snapshot = design.applyResult(json)

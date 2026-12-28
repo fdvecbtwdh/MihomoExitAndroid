@@ -128,6 +128,22 @@ class ClashManager(private val context: Context) : IClashManager,
         return exitIp.inspect(request)
     }
 
+    override suspend fun exitIpHome(): String {
+        return exitIp.home()
+    }
+
+    override suspend fun exitIpSetMode(request: String): String {
+        return exitIp.setMode(request)
+    }
+
+    override suspend fun exitIpSetEnabledHosts(request: String): String {
+        return exitIp.setEnabledHosts(request)
+    }
+
+    override suspend fun exitIpSetTarget(request: String): String {
+        return exitIp.setTarget(request)
+    }
+
     override fun setLogObserver(observer: ILogObserver?) {
         synchronized(this) {
             logReceiver?.apply {

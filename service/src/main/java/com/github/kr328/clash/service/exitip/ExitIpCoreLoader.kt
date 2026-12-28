@@ -73,12 +73,13 @@ object ExitIpCoreLoader {
     }
 
     /**
-     * Shared entry point for ConfigurationModule: acquires the reload lock, merges pins and
-     * reloads the profile. When there are no pins it behaves exactly like Clash.load().
+     * Shared entry point for ConfigurationModule: acquires the reload lock, merges the effective
+     * pins (off mode -> none; only enabled hosts) and reloads the profile. When there are no
+     * effective pins it behaves exactly like Clash.load().
      */
     suspend fun loadProfileWithPins(profileDir: File, pinsStore: ExitIpPinsStore) {
         ExitIpLoadLock.mutex.withLock {
-            val pins = pinsStore.load()
+            val pins = pinsStore.loadEffective()
             if (pins.isEmpty()) {
                 Clash.load(profileDir).await()
             } else {

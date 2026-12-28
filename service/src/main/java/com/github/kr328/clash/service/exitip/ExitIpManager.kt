@@ -175,7 +175,8 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
         }
         val defaultNode = resolveDefaultNode(nodes, groups)
         val store = pinsStore.loadStore()
-        val pinViews = buildPinViews(store, nodes, groups, allowNetwork && active != null)
+        val mode = normalizeExitIpMode(store.mode)
+        val pinViews = buildPinViews(store, nodes, groups, allowNetwork && active != null, mode)
         val auto = store.auto
         return ExitIpSnapshot(
             job = currentJob(),
@@ -187,10 +188,11 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
             kernelLoaded = kernelLoaded,
             presets = presetsStore.load(),
             auto = ExitIpAutoView(
-                enabled = auto.enabled,
+                enabled = mode == EXIT_IP_MODE_AUTO,
                 intervalMinutes = auto.intervalMinutes,
                 lastRunAt = auto.lastRunAt,
                 lastResult = auto.lastResult,
+                mode = mode,
             ),
             patrol = ExitIpPatrolView(
                 running = patrolRunning,
@@ -198,6 +200,118 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
                 lastResult = auto.lastResult,
                 nextRunAt = nextPatrolAt,
             ),
+            mode = mode,
+            enabledHosts = store.enabledHosts,
+            target = store.target,
+        )
+    }
+
+    // ---------------------------------------------------------------- home screen
+
+    /**
+     * Lightweight home-screen card view: mode, current main-group node, actual egress IP +
+     * derived badge, and one row per enabled config. Never throws.
+     */
+    suspend fun home(): String {
+        return try {
+            val view = buildHome()
+            exitIpJson.encodeToString(ExitIpResult.serializer(), ExitIpResult(ok = true, home = view))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("exit-ip: home failed: ${errorMessage(e)}", e)
+            try {
+                exitIpJson.encodeToString(ExitIpResult.serializer(), ExitIpResult(ok = false, error = errorMessage(e)))
+            } catch (e2: Exception) {
+                """{"ok":false,"error":"home failed"}"""
+            }
+        }
+    }
+
+    private suspend fun buildHome(): ExitIpHomeView {
+        val active = activeProfile()
+        val store = pinsStore.loadStore()
+        val mode = normalizeExitIpMode(store.mode)
+        val meta = active?.let { ExitIpCoreLoader.configMeta(it.second) }
+        val nodes = collectExitIpNodes(meta?.proxies ?: emptyList())
+        val baseGroups = collectExitIpGroups(meta?.groups ?: emptyList(), nodes)
+        val runtimeStates = if (meta != null) groupStates() else emptyMap()
+        val kernelLoaded = isExitIpKernelLoaded(
+            (meta?.groups ?: emptyList()).map { it.name }.filter { it.isNotEmpty() },
+            runtimeStates.keys,
+        )
+        val db = active?.let { dbSelections(it.first) } ?: emptyMap()
+        val groups = baseGroups.map { group -> group.copy(now = runtimeStates[group.name]?.now ?: db[group.name] ?: "") }
+        val current = resolveExitIpHomeNode(nodes, groups)
+        val grouped = groupExitIpNodesByHost(nodes)
+        val configHosts = grouped.map { it.first }
+        val enabledSet = store.enabledHosts.toSet()
+        val modeOn = mode != EXIT_IP_MODE_OFF
+        val egressIp = if (kernelLoaded && active != null && modeOn) currentEgressIp() else ""
+        val used = findPinUsers(store.pins.keys, nodes, groups)
+        val items = configHosts.filter { it in enabledSet }.map { host ->
+            val names = grouped.first { it.first == host }.second
+            val ip = store.pins[host].orEmpty()
+            val pinMeta = store.items[host]
+            val users = used[host] ?: emptyList()
+            val pinActive = if (ip.isEmpty() || !modeOn) null else evaluatePinActive(users, egressIp, ip)
+            ExitIpHomeItem(
+                host = host,
+                node = names.firstOrNull().orEmpty(),
+                nodes = names,
+                ip = ip,
+                source = if (ip.isEmpty()) "" else (if (pinMeta?.source == "auto") "auto" else "manual"),
+                status = pinMeta?.status.orEmpty(),
+                active = pinActive,
+                delayMs = pinMeta?.delayMs,
+                targetName = pinMeta?.target?.name.orEmpty(),
+                pinnedAt = pinMeta?.pinnedAt ?: 0,
+                lastCheckAt = pinMeta?.lastCheckAt ?: 0,
+                lastCheckDetail = pinMeta?.lastCheckDetail.orEmpty(),
+                lastError = pinMeta?.lastError.orEmpty(),
+                lastSwitchAt = pinMeta?.lastSwitchAt ?: 0,
+                lastSwitchFrom = pinMeta?.lastSwitchFrom.orEmpty(),
+                lastSwitchReason = pinMeta?.lastSwitchReason.orEmpty(),
+                candidateCount = pinMeta?.candidates?.size ?: 0,
+                state = deriveExitIpHomeItemState(kernelLoaded, ip, pinMeta?.status.orEmpty(), pinActive),
+            )
+        }
+        val currentHost = current.host
+        val currentEnabled = currentHost.isNotEmpty() && currentHost in enabledSet
+        val currentPinIp = if (modeOn && currentEnabled) store.pins[currentHost].orEmpty() else ""
+        val currentMeta = store.items[currentHost]
+        val currentPinApplied = currentPinIp.isNotEmpty() && modeOn && currentEnabled
+        val egressState = deriveExitIpHomeState(
+            kernelLoaded, currentPinIp, currentPinApplied, currentMeta?.status.orEmpty(), egressIp
+        )
+        val autoJob = currentAutoJob()
+        return ExitIpHomeView(
+            mode = mode,
+            intervalMinutes = clampExitIpIntervalMinutes(store.auto.intervalMinutes),
+            lastRunAt = store.auto.lastRunAt,
+            lastResult = store.auto.lastResult,
+            nextRunAt = nextPatrolAt,
+            patrolRunning = patrolRunning,
+            scanning = autoJob.state == "running",
+            scanDone = autoJob.done,
+            scanTotal = autoJob.total,
+            scanPinned = autoJob.pinnedCount,
+            currentGroup = current.group,
+            currentNode = current.node,
+            currentNodeHost = currentHost,
+            currentAutoSelected = current.autoSelected,
+            kernelLoaded = kernelLoaded,
+            egressIp = egressIp,
+            egressState = egressState,
+            egressSource = if (currentPinApplied) (if (currentMeta?.source == "auto") "auto" else "manual") else "",
+            egressPinnedIp = if (currentPinApplied) currentPinIp else "",
+            egressDelayMs = if (currentPinApplied) currentMeta?.delayMs else null,
+            egressLastCheckAt = if (currentPinApplied) currentMeta?.lastCheckAt ?: 0 else 0,
+            egressLastCheckDetail = if (currentPinApplied) currentMeta?.lastCheckDetail.orEmpty() else "",
+            egressLastError = if (currentPinApplied) currentMeta?.lastError.orEmpty() else "",
+            items = items,
+            configHostCount = configHosts.size,
+            autoTargetName = globalExitIpTarget(store).name,
         )
     }
 
@@ -205,12 +319,14 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
         store: ExitIpPinStore,
         nodes: List<ExitIpNodeView>,
         groups: List<ExitIpGroupView>,
-        allowNetwork: Boolean
+        allowNetwork: Boolean,
+        mode: String,
     ): List<ExitIpPinView> {
         val pins = store.pins
         if (pins.isEmpty()) return emptyList()
         val used = findPinUsers(pins.keys, nodes, groups)
-        val anyUsed = pins.keys.any { (used[it]?.isNotEmpty() ?: false) }
+        val applied = if (mode == EXIT_IP_MODE_OFF) emptySet() else store.enabledHosts.toSet()
+        val anyUsed = pins.keys.any { host -> host in applied && (used[host]?.isNotEmpty() ?: false) }
         var egressIp = ""
         if (allowNetwork && anyUsed) {
             egressIp = currentEgressIp()
@@ -218,11 +334,13 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
         return pins.entries.map { (host, ip) ->
             val users = used[host] ?: emptyList()
             val meta = store.items[host] ?: ExitIpPinMeta(source = "manual")
+            val hostApplied = host in applied
             ExitIpPinView(
                 host = host,
                 ip = ip,
-                active = evaluatePinActive(users, egressIp, ip),
-                egressIp = if (users.isNotEmpty()) egressIp else "",
+                active = if (!hostApplied) null else evaluatePinActive(users, egressIp, ip),
+                enabled = hostApplied,
+                egressIp = if (hostApplied && users.isNotEmpty()) egressIp else "",
                 usedBy = users,
                 source = if (meta.source == "auto") "auto" else "manual",
                 targetName = meta.target?.name.orEmpty(),
@@ -270,7 +388,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
                 if (active != null) {
                     try {
                         val meta = ExitIpCoreLoader.configMeta(active.second)
-                        ExitIpCoreLoader.loadProfileWithPinsLocked(active.second, pinsStore.load(), meta)
+                        ExitIpCoreLoader.loadProfileWithPinsLocked(active.second, pinsStore.loadEffective(), meta)
                         restoreSelectors(emptyMap(), active.first)
                     } catch (e: Exception) {
                         Log.w("exit-ip: cold load for egress check failed: ${e.message}", e)
@@ -342,13 +460,13 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
         val before = selectorSnapshot()
         try {
             val meta = ExitIpCoreLoader.configMeta(profileDir)
-            ExitIpCoreLoader.loadProfileWithPinsLocked(profileDir, newStore.pins, meta)
+            ExitIpCoreLoader.loadProfileWithPinsLocked(profileDir, effectiveExitIpPins(newStore), meta)
         } catch (e: Exception) {
             val originalError = errorMessage(e)
             try {
                 pinsStore.saveStore(previousStore)
                 val meta = ExitIpCoreLoader.configMeta(profileDir)
-                ExitIpCoreLoader.loadProfileWithPinsLocked(profileDir, previousStore.pins, meta)
+                ExitIpCoreLoader.loadProfileWithPinsLocked(profileDir, effectiveExitIpPins(previousStore), meta)
                 restoreSelectors(before, uuid)
                 egressCache = EgressCache("", 0L)
             } catch (rollbackError: Exception) {
@@ -388,7 +506,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
             val meta = ExitIpCoreLoader.configMeta(profileDir)
             val existingNames = (meta?.proxies ?: emptyList()).map { it.name }.toSet()
             val plan = buildExitIpProbePlan(existingNames, nodeName, ips, ports)
-            ExitIpCoreLoader.loadProfileWithPinsLocked(profileDir, pinsStore.load(), meta, plan)
+            ExitIpCoreLoader.loadProfileWithPinsLocked(profileDir, pinsStore.loadEffective(), meta, plan)
             try {
                 restoreSelectors(before, uuid)
                 waitPortsReady(ports, 10_000, shouldStop)
@@ -496,7 +614,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
     private suspend fun restoreAfterScanLocked(profileDir: File, uuid: UUID?, before: Map<String, String>) {
         try {
             val meta = ExitIpCoreLoader.configMeta(profileDir)
-            ExitIpCoreLoader.loadProfileWithPinsLocked(profileDir, pinsStore.load(), meta)
+            ExitIpCoreLoader.loadProfileWithPinsLocked(profileDir, pinsStore.loadEffective(), meta)
         } catch (e: Exception) {
             Log.e("exit-ip: restore after scan failed, falling back to plain load: ${e.message}", e)
             try {
@@ -595,15 +713,23 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
         if (isScanBusy() || patrolRunning) {
             throw IllegalStateException("已有扫描/巡检任务在进行中，请等待完成或先取消")
         }
+        val store = pinsStore.loadStore()
+        if (normalizeExitIpMode(store.mode) == EXIT_IP_MODE_OFF) {
+            throw IllegalStateException("出口 IP 已在设置中关闭，请先在 设置 → 出口 IP 开启")
+        }
         val active = activeProfile() ?: throw IllegalStateException("没有可用的订阅配置")
         val meta = ExitIpCoreLoader.configMeta(active.second) ?: throw IllegalStateException("读取配置失败")
         val nodes = collectExitIpNodes(meta.proxies)
-        val grouped = groupExitIpNodesByHost(nodes)
-        if (grouped.isEmpty()) throw IllegalStateException("配置里没有 server 为域名的节点")
-        // Default to the generic target (status + CF rules) so a full scan never hammers real sites.
-        val target = normalizeExitIpTarget(
-            request.target ?: ExitIpTargetInput(id = EXIT_IP_GENERIC_TARGET.id, url = EXIT_IP_GENERIC_TARGET.url)
-        )
+        val allGrouped = groupExitIpNodesByHost(nodes)
+        if (allGrouped.isEmpty()) throw IllegalStateException("配置里没有 server 为域名的节点")
+        // Only enabled configs take part in auto scan / auto pin (the home screen shows them too).
+        val enabled = store.enabledHosts.toSet()
+        val grouped = allGrouped.filter { it.first in enabled }
+        if (grouped.isEmpty()) {
+            throw IllegalStateException("没有启用的配置。请在 设置 → 出口 IP 启用要管理的配置")
+        }
+        // Explicit request target > global target (default Generic: status + CF rules).
+        val target = normalizeExitIpTarget(request.target ?: exitIpTargetToInput(globalExitIpTarget(store)))
         val timeoutMs = clampExitIpTimeout(request.timeoutSeconds) * 1000
         val workers = clampExitIpWorkers(request.workers)
         val newJob = ExitIpAutoJob(
@@ -794,9 +920,9 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
                 return
             }
             val pinsChanged = previousStore.pins != newPins
-            // Keep auto settings that may have been changed (setAuto) while this scan was running.
-            val latestAuto = pinsStore.loadStore().auto
-            val updatedStore = ExitIpPinStore(pins = newPins, items = newItems, auto = latestAuto)
+            // Keep settings (mode / enabled hosts / target / interval) that may have changed while this scan ran.
+            val latestStore = pinsStore.loadStore()
+            val updatedStore = latestStore.copy(pins = newPins, items = newItems)
             pinsStore.saveStore(updatedStore)
             if (pinsChanged) {
                 ExitIpLoadLock.mutex.withLock {
@@ -844,27 +970,93 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
 
     // ---------------------------------------------------------------- auto settings + patrol
 
+    /** Legacy switch API: enabled=true -> auto mode, false -> manual mode. */
     suspend fun setAuto(requestJson: String): String = envelope(allowNetwork = true) {
         val request = exitIpJson.decodeFromString<ExitIpSetAutoRequest>(requestJson)
+        val mode = when (request.enabled) {
+            true -> EXIT_IP_MODE_AUTO
+            false -> EXIT_IP_MODE_MANUAL
+            null -> null
+        }
+        applyExitIpSettings(mode = mode, intervalMinutes = request.intervalMinutes, enabledHosts = null, target = null, targetProvided = false)
+    }
+
+    /** Mode (auto | manual | off) and/or patrol interval. */
+    suspend fun setMode(requestJson: String): String = envelope(allowNetwork = true) {
+        val request = exitIpJson.decodeFromString<ExitIpSetModeRequest>(requestJson)
+        applyExitIpSettings(
+            mode = request.mode?.let { normalizeExitIpMode(it) },
+            intervalMinutes = request.intervalMinutes,
+            enabledHosts = null,
+            target = null,
+            targetProvided = false,
+        )
+    }
+
+    /** Replaces the enabled host list (only these are auto-scanned / patrolled / shown at home). */
+    suspend fun setEnabledHosts(requestJson: String): String = envelope(allowNetwork = true) {
+        val request = exitIpJson.decodeFromString<ExitIpSetEnabledHostsRequest>(requestJson)
+        applyExitIpSettings(
+            mode = null,
+            intervalMinutes = null,
+            enabledHosts = sanitizeExitIpEnabledHosts(request.hosts),
+            target = null,
+            targetProvided = false,
+        )
+    }
+
+    /** Sets (or clears) the global probe target. */
+    suspend fun setTarget(requestJson: String): String = envelope(allowNetwork = true) {
+        val request = exitIpJson.decodeFromString<ExitIpSetTargetRequest>(requestJson)
+        val target = request.target?.let { normalizeExitIpTarget(it) }
+        applyExitIpSettings(mode = null, intervalMinutes = null, enabledHosts = null, target = target, targetProvided = true)
+    }
+
+    /**
+     * Single write path for settings: saves the store and, when the effective pins changed
+     * (mode on/off, enabled hosts), hot-reloads the running profile so `hosts` follows at once.
+     * The patrol scheduler is rescheduled whenever mode or interval changed.
+     */
+    private suspend fun applyExitIpSettings(
+        mode: String?,
+        intervalMinutes: Int?,
+        enabledHosts: List<String>?,
+        target: ExitIpProbeTarget?,
+        targetProvided: Boolean,
+    ) {
         ExitIpLoadLock.mutex.withLock {
-            val store = pinsStore.loadStore()
-            val enabled = request.enabled ?: store.auto.enabled
-            val intervalMinutes = if (request.intervalMinutes == null) {
-                store.auto.intervalMinutes
-            } else {
-                clampExitIpIntervalMinutes(request.intervalMinutes)
+            val before = pinsStore.loadStore()
+            val newMode = mode?.let { normalizeExitIpMode(it) } ?: normalizeExitIpMode(before.mode)
+            val newInterval = if (intervalMinutes == null) before.auto.intervalMinutes else clampExitIpIntervalMinutes(intervalMinutes)
+            val newEnabled = enabledHosts?.let { sanitizeExitIpEnabledHosts(it) } ?: before.enabledHosts
+            val newTarget = if (targetProvided) target else before.target
+            val after = before.copy(
+                mode = newMode,
+                auto = before.auto.copy(enabled = newMode == EXIT_IP_MODE_AUTO, intervalMinutes = newInterval),
+                enabledHosts = newEnabled,
+                target = newTarget,
+            )
+            if (after == before) return@withLock
+            pinsStore.saveStore(after)
+            if (effectiveExitIpPins(before) != effectiveExitIpPins(after)) {
+                val active = activeProfile()
+                if (active != null) {
+                    reloadStoreLocked(active.second, active.first, after, before)
+                }
             }
-            if (enabled != store.auto.enabled || intervalMinutes != store.auto.intervalMinutes) {
-                pinsStore.saveStore(store.copy(auto = store.auto.copy(enabled = enabled, intervalMinutes = intervalMinutes)))
+            if (after.mode != before.mode || after.auto.intervalMinutes != before.auto.intervalMinutes) {
                 rescheduleScheduler()
-                Log.i("exit-ip: auto patrol ${if (enabled) "enabled (every $intervalMinutes min)" else "disabled"}")
             }
+            Log.i(
+                "exit-ip: settings updated: mode=${after.mode} interval=${after.auto.intervalMinutes} " +
+                    "enabled=${after.enabledHosts.size} target=${after.target?.name ?: "default"}"
+            )
         }
     }
 
     suspend fun patrolNow(): String = envelope(allowNetwork = true) {
         val store = pinsStore.loadStore()
-        if (!store.auto.enabled) throw IllegalStateException("自动模式未开启")
+        if (normalizeExitIpMode(store.mode) != EXIT_IP_MODE_AUTO) throw IllegalStateException("自动模式未开启")
         if (patrolRunning) throw IllegalStateException("巡检进行中")
         if (isScanBusy()) throw IllegalStateException("扫描进行中，请等待扫描结束")
         patrolRunning = true
@@ -904,9 +1096,11 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
      */
     private suspend fun runPatrolRound(): String {
         val store = pinsStore.loadStore()
-        if (!store.auto.enabled) return "auto mode disabled"
+        if (normalizeExitIpMode(store.mode) != EXIT_IP_MODE_AUTO) return "auto mode disabled"
         val previous = store
-        val autoHosts = store.pins.keys.filter { store.items[it]?.source == "auto" }
+        // Only auto pins of enabled hosts are patrolled; disabled hosts are left untouched.
+        val enabledHosts = store.enabledHosts.toSet()
+        val autoHosts = store.pins.keys.filter { store.items[it]?.source == "auto" && it in enabledHosts }
         if (autoHosts.isEmpty()) {
             val now = System.currentTimeMillis()
             pinsStore.saveStore(store.copy(auto = store.auto.copy(lastRunAt = now, lastResult = "no auto pins")))
@@ -1101,12 +1295,12 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
 
         val finishedAt = System.currentTimeMillis()
         val summary = "checked ${autoHosts.size} auto pin(s): keep $kept, switched $switched, no usable $noUsable, errors $errors"
-        // Re-read auto settings: setAuto may have changed enabled/interval while this round ran.
-        val latestAuto = pinsStore.loadStore().auto
-        val updatedStore = ExitIpPinStore(
+        // Re-read the store: settings (mode / enabled hosts / interval / target) may have changed while this round ran.
+        val latestStore = pinsStore.loadStore()
+        val updatedStore = latestStore.copy(
             pins = newPins,
             items = newItems,
-            auto = latestAuto.copy(lastRunAt = finishedAt, lastResult = summary),
+            auto = latestStore.auto.copy(lastRunAt = finishedAt, lastResult = summary),
         )
         pinsStore.saveStore(updatedStore)
         if (switched > 0 && active != null) {
@@ -1160,8 +1354,9 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
     private suspend fun schedulerLoop() {
         while (currentCoroutineContext().isActive) {
             try {
-                val auto = pinsStore.loadStore().auto
-                if (!auto.enabled) {
+                val store0 = pinsStore.loadStore()
+                val auto = store0.auto
+                if (normalizeExitIpMode(store0.mode) != EXIT_IP_MODE_AUTO || !auto.enabled) {
                     nextPatrolAt = 0L
                     lastSkipReason = null
                     delay(SCHEDULER_IDLE_POLL_MS)
@@ -1172,8 +1367,9 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
                 if (nextPatrolAt <= now) nextPatrolAt = now + intervalMs
                 val waitMs = nextPatrolAt - now
                 if (waitMs > 0) delay(waitMs)
-                val latest = pinsStore.loadStore().auto
-                if (!latest.enabled) {
+                val latestStore = pinsStore.loadStore()
+                val latest = latestStore.auto
+                if (normalizeExitIpMode(latestStore.mode) != EXIT_IP_MODE_AUTO || !latest.enabled) {
                     nextPatrolAt = 0L
                     lastSkipReason = null
                     continue
@@ -1279,7 +1475,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
                     if (active != null) {
                         try {
                             val meta = ExitIpCoreLoader.configMeta(active.second)
-                            ExitIpCoreLoader.loadProfileWithPinsLocked(active.second, pinsStore.load(), meta)
+                            ExitIpCoreLoader.loadProfileWithPinsLocked(active.second, pinsStore.loadEffective(), meta)
                             restoreSelectors(emptyMap(), active.first)
                         } catch (e: Exception) {
                             Log.w("exit-ip: inspect cold load failed: ${e.message}", e)
@@ -1320,14 +1516,18 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
         val host = normalizeHost(request.host)
         val ip = normalizeIpv4(request.ip)
         val before = pinsStore.loadStore()
+        if (normalizeExitIpMode(before.mode) == EXIT_IP_MODE_OFF) {
+            throw IllegalStateException("出口 IP 已在设置中关闭，请先在 设置 → 出口 IP 选择手动或自动模式")
+        }
         val existing = before.items[host]
         val target = request.target?.let { normalizeExitIpTarget(it) }
         val delayMs = request.delayMs?.takeIf { it >= 0 }?.coerceAtMost(3_600_000L) ?: existing?.delayMs
         val pinsChanged = before.pins[host] != ip
+        val enabledChanged = host !in before.enabledHosts
         val alreadyManual = (existing?.source ?: "manual") == "manual"
         val targetChanged = request.target != null && target != existing?.target
         val delayChanged = request.delayMs != null && existing?.delayMs != delayMs
-        if (!pinsChanged && alreadyManual && !targetChanged && !delayChanged) return@envelope
+        if (!pinsChanged && !enabledChanged && alreadyManual && !targetChanged && !delayChanged) return@envelope
         val active = activeProfile() ?: throw IllegalStateException("没有可用的订阅配置")
         val previousIp = before.pins[host].orEmpty()
         val now = System.currentTimeMillis()
@@ -1351,9 +1551,11 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
         val after = before.copy(
             pins = before.pins + (host to ip),
             items = before.items + (host to updatedMeta),
+            // Pinning a host explicitly enables it, so the pin is applied to the runtime hosts.
+            enabledHosts = if (enabledChanged) before.enabledHosts + host else before.enabledHosts,
         )
         pinsStore.saveStore(after)
-        if (pinsChanged) {
+        if (pinsChanged || enabledChanged) {
             ExitIpLoadLock.mutex.withLock {
                 reloadStoreLocked(active.second, active.first, after, before)
             }

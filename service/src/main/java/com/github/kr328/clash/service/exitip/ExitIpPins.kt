@@ -9,7 +9,11 @@ import java.io.File
  * the old v1 shape { "pins": { ... } } is still readable (items default to manual pins).
  */
 class ExitIpPinsStore(val file: File) {
+    /** All stored pins (regardless of mode / enabled hosts). */
     fun load(): Map<String, String> = loadStore().pins
+
+    /** Pins that are actually applied to the runtime hosts (off mode -> none; only enabled hosts). */
+    fun loadEffective(): Map<String, String> = effectiveExitIpPins(loadStore())
 
     fun loadStore(): ExitIpPinStore {
         val raw = try {
@@ -24,7 +28,7 @@ class ExitIpPinsStore(val file: File) {
         write(saveExitIpPinStoreToJson(store))
     }
 
-    /** Replaces the pins map while keeping metadata (new pins become manual) and auto settings. */
+    /** Replaces the pins map while keeping metadata (new pins become manual) and the settings. */
     fun save(pins: Map<String, String>) {
         val current = loadStore()
         val clean = parseExitIpPinStore(saveExitIpPinStoreToJson(ExitIpPinStore(pins = pins)))
@@ -32,7 +36,7 @@ class ExitIpPinsStore(val file: File) {
         for (host in clean.pins.keys) {
             items[host] = current.items[host] ?: ExitIpPinMeta(source = "manual")
         }
-        saveStore(ExitIpPinStore(pins = clean.pins, items = items, auto = current.auto))
+        saveStore(current.copy(pins = clean.pins, items = items))
     }
 
     private fun write(text: String) {

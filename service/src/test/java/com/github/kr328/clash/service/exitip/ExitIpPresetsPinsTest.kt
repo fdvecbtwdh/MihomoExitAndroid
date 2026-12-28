@@ -107,9 +107,13 @@ class ExitIpPresetsPinsTest {
                 "jp.example.com" to ExitIpPinMeta(source = "manual", delayMs = 12),
             ),
             auto = ExitIpAutoSettings(enabled = true, intervalMinutes = 5, lastRunAt = 300, lastResult = "keep 2"),
+            mode = EXIT_IP_MODE_AUTO,
+            enabledHosts = listOf("hkv6c.example.com", "jp.example.com"),
         )
         val text = saveExitIpPinStoreToJson(store)
-        assertTrue(text.contains("\"version\": 2"))
+        assertTrue(text.contains("\"version\": 3"))
+        assertTrue(text.contains("\"mode\": \"auto\""))
+        assertTrue(text.contains("\"enabledHosts\""))
         assertTrue(text.contains("\"auto\""))
         assertTrue(text.contains("\"pins\""))
         assertTrue(text.contains("\"items\""))

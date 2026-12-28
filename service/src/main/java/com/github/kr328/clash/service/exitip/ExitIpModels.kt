@@ -155,12 +155,22 @@ data class ExitIpAutoSettings(
     val lastResult: String = "",
 )
 
-/** v2 exit-ip-pins.json: { version: 2, auto, pins, items }; v1 { pins } is still accepted. */
+/**
+ * v3 exit-ip-pins.json: { version: 3, mode, enabledHosts, target, auto, pins, items }.
+ * v2 ({ version: 2, auto, pins, items }) and v1 ({ pins }) are still accepted: `auto.enabled == true`
+ * migrates to mode=auto, otherwise manual mode; hosts with a pin default to enabled.
+ */
 @Serializable
 data class ExitIpPinStore(
     val pins: Map<String, String> = emptyMap(),
     val items: Map<String, ExitIpPinMeta> = emptyMap(),
     val auto: ExitIpAutoSettings = ExitIpAutoSettings(),
+    /** auto | manual | off (EXIT_IP_MODE_*). `auto.enabled` mirrors mode == auto on save/parse. */
+    val mode: String = EXIT_IP_MODE_MANUAL,
+    /** Node domains that take part in auto scan / patrol / the home screen (in the current profile). */
+    val enabledHosts: List<String> = emptyList(),
+    /** Global probe target; null = built-in Generic target. */
+    val target: ExitIpProbeTarget? = null,
 )
 
 @Serializable
@@ -169,6 +179,8 @@ data class ExitIpPinView(
     val ip: String,
     /** true = egress matches pin, false = mismatch / could not verify, null = no selector currently uses this domain */
     val active: Boolean? = null,
+    /** false = the host is not enabled (or mode is off), so this pin is stored but not applied to hosts. */
+    val enabled: Boolean = true,
     val egressIp: String = "",
     val usedBy: List<String> = emptyList(),
     val source: String = "manual",
@@ -226,6 +238,7 @@ data class ExitIpAutoView(
     val intervalMinutes: Int = EXIT_IP_DEFAULT_INTERVAL_MINUTES,
     val lastRunAt: Long = 0,
     val lastResult: String = "",
+    val mode: String = EXIT_IP_MODE_MANUAL,
 )
 
 @Serializable
@@ -283,6 +296,76 @@ data class ExitIpSnapshot(
     val presets: List<ExitIpCustomPreset> = emptyList(),
     val auto: ExitIpAutoView = ExitIpAutoView(),
     val patrol: ExitIpPatrolView = ExitIpPatrolView(),
+    /** auto | manual | off */
+    val mode: String = EXIT_IP_MODE_MANUAL,
+    val enabledHosts: List<String> = emptyList(),
+    /** Global probe target (null = built-in Generic target). */
+    val target: ExitIpProbeTarget? = null,
+)
+
+/** One row of the home screen's "enabled configs" list. `state` comes from deriveExitIpHomeItemState(). */
+@Serializable
+data class ExitIpHomeItem(
+    val host: String = "",
+    val node: String = "",
+    val nodes: List<String> = emptyList(),
+    val ip: String = "",
+    /** auto | manual | "" */
+    val source: String = "",
+    /** ok | no-usable | error | "" */
+    val status: String = "",
+    val active: Boolean? = null,
+    val delayMs: Long? = null,
+    val targetName: String = "",
+    val pinnedAt: Long = 0,
+    val lastCheckAt: Long = 0,
+    val lastCheckDetail: String = "",
+    val lastError: String = "",
+    val lastSwitchAt: Long = 0,
+    val lastSwitchFrom: String = "",
+    val lastSwitchReason: String = "",
+    val candidateCount: Int = 0,
+    /** active | inactive | unverified | kernel-stopped | no-usable | unpinned */
+    val state: String = EXIT_IP_HOME_STATE_UNPINNED,
+)
+
+/** Home screen card view (see ExitIpManager.home()). */
+@Serializable
+data class ExitIpHomeView(
+    /** auto | manual | off (off = card hidden) */
+    val mode: String = EXIT_IP_MODE_MANUAL,
+    val intervalMinutes: Int = EXIT_IP_DEFAULT_INTERVAL_MINUTES,
+    val lastRunAt: Long = 0,
+    val lastResult: String = "",
+    val nextRunAt: Long = 0,
+    val patrolRunning: Boolean = false,
+    val scanning: Boolean = false,
+    val scanDone: Int = 0,
+    val scanTotal: Int = 0,
+    val scanPinned: Int = 0,
+    /** Main policy group name (e.g. "🚀 节点选择"). */
+    val currentGroup: String = "",
+    /** Node selected by the main policy group (nested groups followed). */
+    val currentNode: String = "",
+    val currentNodeHost: String = "",
+    /** true when the selection is made by an automatic group (url-test / fallback / …). */
+    val currentAutoSelected: Boolean = false,
+    val kernelLoaded: Boolean = false,
+    /** Actual egress IP through the running tunnel ("" when unavailable). */
+    val egressIp: String = "",
+    /** active | inactive | unverified | kernel-stopped | no-usable | unpinned */
+    val egressState: String = EXIT_IP_HOME_STATE_UNPINNED,
+    /** manual | auto | "" (no pin applied to the current node) */
+    val egressSource: String = "",
+    val egressPinnedIp: String = "",
+    val egressDelayMs: Long? = null,
+    val egressLastCheckAt: Long = 0,
+    val egressLastCheckDetail: String = "",
+    val egressLastError: String = "",
+    val items: List<ExitIpHomeItem> = emptyList(),
+    /** Number of domain-served hosts in the current profile (for guidance text). */
+    val configHostCount: Int = 0,
+    val autoTargetName: String = "",
 )
 
 @Serializable
@@ -304,6 +387,25 @@ data class ExitIpAutoScanRequest(
 data class ExitIpSetAutoRequest(
     val enabled: Boolean? = null,
     val intervalMinutes: Int? = null,
+)
+
+/** Set the feature mode (auto | manual | off) and/or the patrol interval. */
+@Serializable
+data class ExitIpSetModeRequest(
+    val mode: String? = null,
+    val intervalMinutes: Int? = null,
+)
+
+/** Replace the set of enabled node domains (only these are auto-scanned / patrolled / shown at home). */
+@Serializable
+data class ExitIpSetEnabledHostsRequest(
+    val hosts: List<String> = emptyList(),
+)
+
+/** Set the global probe target used by "scan enabled configs and pin the lowest latency IP". */
+@Serializable
+data class ExitIpSetTargetRequest(
+    val target: ExitIpTargetInput? = null,
 )
 
 @Serializable
@@ -332,6 +434,7 @@ data class ExitIpResult(
     val error: String = "",
     val snapshot: ExitIpSnapshot? = null,
     val inspect: ExitIpTargetInspectResult? = null,
+    val home: ExitIpHomeView? = null,
 )
 
 @Serializable
@@ -384,10 +487,13 @@ data class ExitIpExtras(
     val probe: ExitIpProbeSpec? = null,
 )
 
-/** On-disk exit-ip-pins.json (v2). Kept as a separate type so `version` is always written. */
+/** On-disk exit-ip-pins.json (v3). Kept as a separate type so `version` is always written. */
 @Serializable
 data class ExitIpPinFile(
-    val version: Int = 2,
+    val version: Int = 3,
+    val mode: String = EXIT_IP_MODE_MANUAL,
+    val enabledHosts: List<String> = emptyList(),
+    val target: ExitIpProbeTarget? = null,
     val auto: ExitIpAutoSettings = ExitIpAutoSettings(),
     val pins: Map<String, String> = emptyMap(),
     val items: Map<String, ExitIpPinMeta> = emptyMap(),

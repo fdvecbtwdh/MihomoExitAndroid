@@ -357,44 +357,13 @@
                     android:text="@string/exit_ip_auto_title"
                     android:textAppearance="@style/TextAppearance.MaterialComponents.Subtitle2" />
 
-                <com.google.android.material.switchmaterial.SwitchMaterial
-                    android:id="@+id/auto_enabled_switch"
+                <TextView
+                    android:id="@+id/auto_mode_info"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="@string/exit_ip_auto_enabled" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:hint="@string/exit_ip_auto_interval">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/auto_interval_input"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:inputType="number"
-                            android:maxLength="2"
-                            android:maxLines="1"
-                            android:text="5" />
-                    </com.google.android.material.textfield.TextInputLayout>
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/auto_save_interval_button"
-                        style="@style/Widget.MaterialComponents.Button.TextButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:text="@string/exit_ip_auto_save_interval" />
-                </LinearLayout>
+                    android:textAppearance="@style/TextAppearance.MaterialComponents.Caption"
+                    android:textColor="?android:attr/textColorSecondary" />
 
                 <LinearLayout
                     android:layout_width="match_parent"

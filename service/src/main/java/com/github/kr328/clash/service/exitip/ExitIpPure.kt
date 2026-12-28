@@ -22,6 +22,23 @@ const val EXIT_IP_MIN_INTERVAL_MINUTES = 1
 const val EXIT_IP_MAX_INTERVAL_MINUTES = 60
 const val EXIT_IP_MAX_PRESETS = 50
 const val EXIT_IP_MAX_CANDIDATES_STORED = 64
+const val EXIT_IP_MAX_ENABLED_HOSTS = 512
+
+/** Feature mode: auto = auto scan + timed patrol / manual = manual scan & pin only / off = disabled. */
+const val EXIT_IP_MODE_AUTO = "auto"
+const val EXIT_IP_MODE_MANUAL = "manual"
+const val EXIT_IP_MODE_OFF = "off"
+
+/** Preferred main policy group for the home screen's "current node" (falls back to any group). */
+const val EXIT_IP_PREFERRED_GROUP = "🚀 节点选择"
+
+/** Home screen display states (derived by deriveExitIpHomeState / deriveExitIpHomeItemState). */
+const val EXIT_IP_HOME_STATE_ACTIVE = "active"
+const val EXIT_IP_HOME_STATE_INACTIVE = "inactive"
+const val EXIT_IP_HOME_STATE_UNVERIFIED = "unverified"
+const val EXIT_IP_HOME_STATE_KERNEL_STOPPED = "kernel-stopped"
+const val EXIT_IP_HOME_STATE_NO_USABLE = "no-usable"
+const val EXIT_IP_HOME_STATE_UNPINNED = "unpinned"
 
 /**
  * Cloudflare challenge / block page body markers (case-insensitive). Deliberately does NOT use
@@ -534,10 +551,192 @@ fun buildExitIpProbePlan(
 }
 
 // ---------------------------------------------------------------------------
-// exit-ip-pins.json (v2)
-//   { version: 2, auto: {...}, pins: { host: ip }, items: { host: meta } }
-// The old v1 shape { pins: { host: ip } } is still accepted (items default to manual pins,
-// auto uses defaults). Corrupt / partial data falls back to empty values.
+// feature mode / enabled hosts / global target (v3 settings)
+// ---------------------------------------------------------------------------
+
+fun normalizeExitIpMode(value: String?): String =
+    when (value?.trim()?.lowercase()) {
+        EXIT_IP_MODE_AUTO -> EXIT_IP_MODE_AUTO
+        EXIT_IP_MODE_OFF -> EXIT_IP_MODE_OFF
+        else -> EXIT_IP_MODE_MANUAL
+    }
+
+/**
+ * Legacy migration: an explicit valid stored mode wins; otherwise `auto.enabled == true` means
+ * auto mode and everything else (pins present or not) becomes manual mode.
+ */
+fun migrateExitIpMode(storedMode: String?, legacyAutoEnabled: Boolean): String {
+    val explicit = storedMode?.trim()?.lowercase()
+    if (explicit == EXIT_IP_MODE_AUTO || explicit == EXIT_IP_MODE_MANUAL || explicit == EXIT_IP_MODE_OFF) {
+        return explicit
+    }
+    return if (legacyAutoEnabled) EXIT_IP_MODE_AUTO else EXIT_IP_MODE_MANUAL
+}
+
+/** Normalizes / dedupes / caps the enabled host domains; invalid entries are dropped. */
+fun sanitizeExitIpEnabledHosts(values: Collection<String>?): List<String> {
+    if (values == null) return emptyList()
+    val out = LinkedHashSet<String>()
+    for (raw in values) {
+        val host = raw.trim().trimEnd('.').lowercase()
+        if (!isDomainName(host)) continue
+        out.add(host)
+        if (out.size >= EXIT_IP_MAX_ENABLED_HOSTS) break
+    }
+    return out.toList()
+}
+
+/**
+ * Pins that are actually applied to the runtime `hosts` map: off mode -> none; otherwise only
+ * hosts that are enabled. Stored pins of disabled hosts are preserved (not applied, not cancelled).
+ */
+fun effectiveExitIpPins(store: ExitIpPinStore): Map<String, String> {
+    if (normalizeExitIpMode(store.mode) == EXIT_IP_MODE_OFF) return emptyMap()
+    if (store.enabledHosts.isEmpty()) return emptyMap()
+    val enabled = store.enabledHosts.toSet()
+    return store.pins.filterKeys { it in enabled }
+}
+
+/** Global probe target to use when a request does not carry an explicit target. */
+fun globalExitIpTarget(store: ExitIpPinStore): ExitIpProbeTarget =
+    store.target?.let { cloneExitIpTarget(it) } ?: cloneExitIpTarget(EXIT_IP_GENERIC_TARGET)
+
+/** Converts a stored probe target back to a request input (keeps builtin ids / generic fields). */
+fun exitIpTargetToInput(target: ExitIpProbeTarget): ExitIpTargetInput {
+    val id = target.id.trim().lowercase()
+    if (id == EXIT_IP_EHENTAI_TARGET.id && target.url == EXIT_IP_EHENTAI_TARGET.url) {
+        return ExitIpTargetInput(id = EXIT_IP_EHENTAI_TARGET.id, url = EXIT_IP_EHENTAI_TARGET.url)
+    }
+    if (id == EXIT_IP_HANIME1_TARGET.id && target.url == EXIT_IP_HANIME1_TARGET.url) {
+        return ExitIpTargetInput(id = EXIT_IP_HANIME1_TARGET.id, url = EXIT_IP_HANIME1_TARGET.url)
+    }
+    val inputId = if (id == EXIT_IP_GENERIC_TARGET.id) EXIT_IP_GENERIC_TARGET.id else "custom"
+    return ExitIpTargetInput(
+        id = inputId,
+        name = target.name,
+        url = target.url,
+        bannedKeywords = target.bannedKeywords,
+        okKeywords = target.okKeywords,
+        blockedKeywords = target.blockedKeywords,
+        okStatuses = target.okStatuses,
+        followRedirects = target.followRedirects,
+        cfChallengeDetection = target.cfChallengeDetection,
+    )
+}
+
+/** A saved custom preset as a probe target input (roundtrips through normalizeExitIpTarget). */
+fun exitIpPresetToTargetInput(preset: ExitIpCustomPreset): ExitIpTargetInput = ExitIpTargetInput(
+    id = "custom",
+    name = preset.name,
+    url = preset.url,
+    bannedKeywords = preset.bannedKeywords,
+    okKeywords = preset.okKeywords,
+    blockedKeywords = preset.blockedKeywords,
+    okStatuses = preset.okStatuses,
+    followRedirects = preset.followRedirects,
+    cfChallengeDetection = preset.cfChallengeDetection,
+)
+
+// ---------------------------------------------------------------------------
+// home screen derivations (pure)
+// ---------------------------------------------------------------------------
+
+/** Main policy group + node selected through it (nested group selections followed). */
+data class ExitIpHomeNode(
+    val group: String = "",
+    val node: String = "",
+    val host: String = "",
+    /** true when a non-selector group (url-test / fallback / load-balance …) picked the node. */
+    val autoSelected: Boolean = false,
+)
+
+fun resolveExitIpHomeNode(
+    nodes: List<ExitIpNodeView>,
+    groups: List<ExitIpGroupView>,
+    preferredGroup: String = EXIT_IP_PREFERRED_GROUP,
+): ExitIpHomeNode {
+    val nodeByName = nodes.associateBy { it.name }
+    val groupByName = groups.associateBy { it.name }
+
+    fun follow(start: ExitIpGroupView): ExitIpHomeNode? {
+        var cursor = start.now
+        if (cursor.isEmpty()) return null
+        val visited = HashSet<String>()
+        var auto = !isSelectorGroupType(start.type)
+        for (depth in 0 until 8) {
+            if (cursor.isEmpty() || !visited.add(cursor)) return null
+            val node = nodeByName[cursor]
+            if (node != null) {
+                return ExitIpHomeNode(group = start.name, node = node.name, host = node.host, autoSelected = auto)
+            }
+            val next = groupByName[cursor] ?: return null
+            auto = auto || !isSelectorGroupType(next.type)
+            cursor = next.now
+        }
+        return null
+    }
+
+    if (preferredGroup.isNotEmpty()) {
+        val preferred = groupByName[preferredGroup]
+        if (preferred != null) {
+            follow(preferred)?.let { return it }
+        }
+    }
+    for (group in groups) {
+        follow(group)?.let { return it }
+    }
+    return ExitIpHomeNode()
+}
+
+/**
+ * Home screen "current egress IP" badge: kernel stopped -> kernel-stopped; no applied pin for the
+ * current host (or a no-usable last check) -> unpinned / no-usable; pin applied -> active when the
+ * measured egress equals the pinned IP, inactive when it differs, unverified when egress is unknown.
+ */
+fun deriveExitIpHomeState(
+    kernelLoaded: Boolean,
+    pinIp: String,
+    pinApplied: Boolean,
+    pinStatus: String,
+    egressIp: String,
+): String {
+    if (!kernelLoaded) return EXIT_IP_HOME_STATE_KERNEL_STOPPED
+    if (pinIp.isEmpty() || !pinApplied) {
+        return if (pinStatus == "no-usable") EXIT_IP_HOME_STATE_NO_USABLE else EXIT_IP_HOME_STATE_UNPINNED
+    }
+    if (pinStatus == "no-usable") return EXIT_IP_HOME_STATE_NO_USABLE
+    return when {
+        egressIp.isNotEmpty() && egressIp == pinIp -> EXIT_IP_HOME_STATE_ACTIVE
+        egressIp.isNotEmpty() -> EXIT_IP_HOME_STATE_INACTIVE
+        else -> EXIT_IP_HOME_STATE_UNVERIFIED
+    }
+}
+
+/** Home screen "enabled config" row state (reuses exitIpPinDisplay for pinned rows). */
+fun deriveExitIpHomeItemState(
+    kernelLoaded: Boolean,
+    ip: String,
+    status: String,
+    active: Boolean?,
+): String {
+    if (ip.isEmpty()) {
+        return if (status == "no-usable") EXIT_IP_HOME_STATE_NO_USABLE else EXIT_IP_HOME_STATE_UNPINNED
+    }
+    if (status == "no-usable") return EXIT_IP_HOME_STATE_NO_USABLE
+    return when (exitIpPinDisplay(active, kernelLoaded)) {
+        ExitIpPinDisplayState.Active -> EXIT_IP_HOME_STATE_ACTIVE
+        ExitIpPinDisplayState.Inactive -> EXIT_IP_HOME_STATE_INACTIVE
+        ExitIpPinDisplayState.Unverified -> EXIT_IP_HOME_STATE_UNVERIFIED
+        ExitIpPinDisplayState.UnverifiedKernelStopped -> EXIT_IP_HOME_STATE_KERNEL_STOPPED
+    }
+}
+
+// ---------------------------------------------------------------------------
+// exit-ip-pins.json (v3)
+//   { version: 3, mode, enabledHosts: [], target, auto: {...}, pins: { host: ip }, items: { host: meta } }
+// v2 ({ version: 2, auto, pins, items }) and v1 ({ pins }) are still accepted: `auto.enabled == true`
+// -> mode=auto else manual; missing `enabledHosts` defaults to the pinned hosts; corrupt data falls
+// back to safe values.
 // ---------------------------------------------------------------------------
 
 private val STORE_JSON = Json {
@@ -653,6 +852,18 @@ private fun parseExitIpAutoSettings(element: JsonElement?): ExitIpAutoSettings {
     )
 }
 
+private fun parseExitIpEnabledHostsField(element: JsonElement?, pins: Map<String, String>): List<String> {
+    // Legacy v1/v2 files have no enabledHosts field: hosts that already have a pin default to enabled.
+    if (element == null) return pins.keys.toList()
+    val array = element as? JsonArray ?: return pins.keys.toList()
+    val raw = ArrayList<String>()
+    for (item in array) {
+        val text = (item as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
+        raw.add(text)
+    }
+    return sanitizeExitIpEnabledHosts(raw)
+}
+
 fun parseExitIpPinStore(raw: String?): ExitIpPinStore {
     val empty = ExitIpPinStore()
     if (raw.isNullOrBlank()) return empty
@@ -664,10 +875,15 @@ fun parseExitIpPinStore(raw: String?): ExitIpPinStore {
         for (host in pins.keys) {
             items[host] = sanitizeExitIpPinMeta(rawItems[host])
         }
+        val parsedAuto = parseExitIpAutoSettings(root["auto"])
+        val mode = migrateExitIpMode(root.stringOrNull("mode"), parsedAuto.enabled)
         ExitIpPinStore(
             pins = pins,
             items = items,
-            auto = parseExitIpAutoSettings(root["auto"]),
+            auto = parsedAuto.copy(enabled = mode == EXIT_IP_MODE_AUTO),
+            mode = mode,
+            enabledHosts = parseExitIpEnabledHostsField(root["enabledHosts"], pins),
+            target = parseExitIpProbeTarget(root["target"]),
         )
     } catch (e: Exception) {
         empty
@@ -675,10 +891,24 @@ fun parseExitIpPinStore(raw: String?): ExitIpPinStore {
 }
 
 fun saveExitIpPinStoreToJson(store: ExitIpPinStore): String {
-    val clean = parseExitIpPinStore(exitIpJson.encodeToString(ExitIpPinStore.serializer(), store))
+    val mode = normalizeExitIpMode(store.mode)
+    val enabledHosts = sanitizeExitIpEnabledHosts(store.enabledHosts)
+    val clean = parseExitIpPinStore(
+        exitIpJson.encodeToString(
+            ExitIpPinStore.serializer(),
+            store.copy(
+                mode = mode,
+                auto = store.auto.copy(enabled = mode == EXIT_IP_MODE_AUTO),
+                enabledHosts = enabledHosts,
+            ),
+        )
+    )
     val file = ExitIpPinFile(
-        version = 2,
-        auto = clean.auto,
+        version = 3,
+        mode = mode,
+        enabledHosts = enabledHosts,
+        target = clean.target,
+        auto = clean.auto.copy(enabled = mode == EXIT_IP_MODE_AUTO),
         pins = clean.pins,
         items = clean.items,
     )
