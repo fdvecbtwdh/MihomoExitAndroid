@@ -435,6 +435,52 @@ data class ExitIpResult(
     val snapshot: ExitIpSnapshot? = null,
     val inspect: ExitIpTargetInspectResult? = null,
     val home: ExitIpHomeView? = null,
+    val candidates: ExitIpCandidatesView? = null,
+    val nodePicker: ExitIpNodePickerView? = null,
+)
+
+/** Node list of the main selector group for the home screen's node picker dialog. */
+@Serializable
+data class ExitIpNodePickerView(
+    val group: String = "",
+    /** Node currently selected through [group]'s selection chain ("" when unresolved). */
+    val current: String = "",
+    val nodes: List<String> = emptyList(),
+)
+
+/** One candidate row of the home "switch exit IP" sheet. */
+@Serializable
+data class ExitIpCandidateView(
+    val ip: String = "",
+    /** ok | banned | blocked | timeout | failed | pending */
+    val state: String = "pending",
+    val delayMs: Long? = null,
+    val pinned: Boolean = false,
+    /** state == ok and the api.ipify.org egress check matched the candidate IP */
+    val usable: Boolean = false,
+)
+
+/** Candidates of the current node's domain for the home "switch exit IP" sheet (exitIpCandidates()). */
+@Serializable
+data class ExitIpCandidatesView(
+    val host: String = "",
+    val node: String = "",
+    val mode: String = EXIT_IP_MODE_MANUAL,
+    val pinnedIp: String = "",
+    /** true while a scan is running for this node */
+    val scanning: Boolean = false,
+    val done: Int = 0,
+    val total: Int = 0,
+    /** true when candidates come from a finished scan (cached or fresh) */
+    val ready: Boolean = false,
+    val error: String = "",
+    val candidates: List<ExitIpCandidateView> = emptyList(),
+)
+
+@Serializable
+data class ExitIpCandidatesRequest(
+    /** true = start a fresh scan even when a finished scan for this node is cached */
+    val rescan: Boolean = false,
 )
 
 @Serializable

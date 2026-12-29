@@ -195,10 +195,10 @@
             android:exported="false"
             android:label="@string/exit_ip_title" />
         <activity
-            android:name=".ExitIpSettingsActivity"
+            android:name=".ExitIpTargetsActivity"
             android:configChanges="uiMode"
             android:exported="false"
-            android:label="@string/exit_ip_settings_title" />
+            android:label="@string/exit_ip_targets_title" />
         <activity
             android:name=".UpdateActivity"
             android:configChanges="uiMode"

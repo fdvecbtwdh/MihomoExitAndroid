@@ -712,6 +712,71 @@ fun deriveExitIpHomeState(
     }
 }
 
+/** Node list of the main selector group for the home node picker dialog. */
+data class ExitIpNodePicker(
+    val group: String = "",
+    val current: String = "",
+    val nodes: List<String> = emptyList(),
+)
+
+fun buildExitIpNodePicker(
+    nodes: List<ExitIpNodeView>,
+    groups: List<ExitIpGroupView>,
+    preferredGroup: String = EXIT_IP_PREFERRED_GROUP,
+): ExitIpNodePicker {
+    val group = groups.firstOrNull { it.name == preferredGroup && it.members.isNotEmpty() }
+        ?: groups.firstOrNull { isSelectorGroupType(it.type) && it.members.isNotEmpty() }
+        ?: groups.firstOrNull { it.members.isNotEmpty() }
+        ?: return ExitIpNodePicker()
+    val nodeByName = nodes.associateBy { it.name }
+    val groupByName = groups.associateBy { it.name }
+    var cursor = group.now
+    var current = ""
+    val visited = HashSet<String>()
+    for (depth in 0 until 8) {
+        if (cursor.isEmpty() || !visited.add(cursor)) break
+        if (nodeByName.containsKey(cursor)) {
+            current = cursor
+            break
+        }
+        cursor = groupByName[cursor]?.now ?: ""
+    }
+    return ExitIpNodePicker(group = group.name, current = current, nodes = group.members)
+}
+
+/**
+ * Candidate rows for the home "switch exit IP" sheet: usable first (lowest latency), then the
+ * pinned IP, then the rest. The pinned IP is included even when it is not part of the pool.
+ */
+fun buildExitIpCandidates(job: ExitIpJob?, pinnedIp: String): List<ExitIpCandidateView> {
+    if (job == null) return emptyList()
+    val out = ArrayList<ExitIpCandidateView>()
+    val seen = HashSet<String>()
+    for (ip in job.pool) {
+        if (!seen.add(ip)) continue
+        val result = job.results[ip]
+        val state = (result?.state ?: ExitIpProbeState.Pending).name.lowercase()
+        out.add(
+            ExitIpCandidateView(
+                ip = ip,
+                state = state,
+                delayMs = result?.delayMs,
+                pinned = ip == pinnedIp,
+                usable = isExitIpResultUsable(result),
+            )
+        )
+    }
+    if (pinnedIp.isNotEmpty() && seen.add(pinnedIp)) {
+        out.add(ExitIpCandidateView(ip = pinnedIp, state = "", pinned = true, usable = false))
+    }
+    out.sortWith(
+        compareBy<ExitIpCandidateView> { if (it.usable) 0 else if (it.pinned) 1 else 2 }
+            .thenBy { it.delayMs ?: Long.MAX_VALUE }
+            .thenBy { it.ip }
+    )
+    return out
+}
+
 /**
  * Home screen "enabled config" row state. Unpinned rows are always `unpinned` (or `no-usable` when
  * the last check found no usable IP); a pinned row cannot be verified while the core is not

@@ -43,4 +43,8 @@ interface IClashManager {
     suspend fun exitIpSetMode(request: String): String
     suspend fun exitIpSetEnabledHosts(request: String): String
     suspend fun exitIpSetTarget(request: String): String
+
+    // Home quick area: node picker dialog + "switch exit IP" sheet candidates.
+    suspend fun exitIpNodePicker(): String
+    suspend fun exitIpCandidates(request: String): String
 }

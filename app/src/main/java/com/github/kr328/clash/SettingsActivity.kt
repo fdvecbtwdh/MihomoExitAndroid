@@ -27,7 +27,7 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
                         SettingsDesign.Request.StartMetaFeature ->
                             startActivity(MetaFeatureSettingsActivity::class.intent)
                         SettingsDesign.Request.StartExitIp ->
-                            startActivity(ExitIpSettingsActivity::class.intent)
+                            startActivity(ExitIpActivity::class.intent)
                         SettingsDesign.Request.StartUpdate ->
                             startActivity(UpdateActivity::class.intent)
                     }

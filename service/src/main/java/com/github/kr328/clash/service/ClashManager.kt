@@ -144,6 +144,14 @@ class ClashManager(private val context: Context) : IClashManager,
         return exitIp.setTarget(request)
     }
 
+    override suspend fun exitIpNodePicker(): String {
+        return exitIp.nodePicker()
+    }
+
+    override suspend fun exitIpCandidates(request: String): String {
+        return exitIp.candidates(request)
+    }
+
     override fun setLogObserver(observer: ILogObserver?) {
         synchronized(this) {
             logReceiver?.apply {

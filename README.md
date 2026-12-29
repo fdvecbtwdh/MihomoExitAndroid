@@ -11,28 +11,11 @@ fork，在保持上游原有功能不变的前提下新增「出口 IP 选择」
 
 ### 本分支的改动
 
-- **UI 重构（第三阶段）**：设置里只做配置 / 启停 / 模式选择，启用的配置和当前状态显示在首页，扫描/结果/固定/预设编辑收进
-  「出口 IP 详情」页（入口：设置页、首页卡片「详情」）：
-  - **模式（三选一）**：`自动`（自动扫描/固定 + 定时巡检与自动切换）/ `手动`（不自动巡检，保留手动扫描与固定）/ `关闭`
-    （不应用固定 hosts、不巡检、首页不显示卡片）；默认 `手动`；旧数据 `auto.enabled=true`→自动、否则手动（已有 pin 的
-    域名默认启用）。
-  - **设置 → 出口 IP（配置页）**：模式单选 + 说明、巡检间隔（1–60 分钟）+ `Apply interval`、`Patrol now`、
-    `Scan enabled & pin lowest latency`、巡检摘要；**启用的配置**（当前 profile 里 `server` 为域名的节点按域名去重，
-    全选/清空/搜索/复选，显示 `Pinned <ip>`/`Not pinned`）；全局探测目标下拉 + `Targets & presets management…`；
-    `Exit IP details` 入口。
-  - **首页卡片（仅模式≠关闭时显示）**：模式标签（`Auto · every N min` / `Manual`）、**当前节点**（主策略组优先
-    `🚀 节点选择`、跟随嵌套组选择、自动组选中的标注 `auto`）、**当前出口 IP** + 状态徽标（`Active` / `Not active` /
-    `Unverified` / `Unverified · core not running` / `No usable IP` / `Not pinned`）+ 来源（手动固定/自动固定/直连）+
-    延迟/最近检查、巡检摘要、启用的配置列表（`节点 · 域名简称 → 固定 IP · 状态 · 自动/手动`，点击进详情）、快捷操作
-    `Patrol now`（自动模式）/ `Scan & pin`（手动模式）、`Configs`、`Details`；无启用配置时引导 `Enable in settings`。
-    可见时每 3 秒刷新（事件驱动也刷新），出口 IP 走 10 秒缓存。
-  - **出口 IP 详情页（原页面）**：节点下拉（`server` 为域名的节点优先；默认主策略组当前节点）→ 探测目标（E-Hentai /
-    hanime1.me / 通用 / 自定义预设 / 自定义目标；超时 3–30 秒、并发 1–16）→ `Scan exit IPs` / 取消、结果表（IP / 出口
-    校验 / 延迟 / 判定 / 固定，结果按节点归属）、固定列表（生效中 / 未生效 / 未校验 + 自动/手动 + 目标/延迟/最近检查/
-    切换原因，未启用域名标注 `未生效（域名未启用）`）、`Pin`/`Unpin`/`Unpin all`、`Scan enabled configs & auto-pin`、
-    `Patrol now`（仅自动模式）、目标/预设编辑与快捷生成（`Fetch & inspect`）、Cloudflare 开关。
-  - **只有启用的域名**会被自动扫描、固定、巡检并显示在首页；未启用域名的 pin 保留在文件中但不应用、不巡检、不覆盖、
-    不删除。手动 `Pin` 会自动启用该域名。
+- **UI（第四阶段：首页快捷区 + 单页 Exit IP，Windows 风格精简）**：面向「只想快速联网/切换」——首页只留连接卡片 + 紧凑「出口 IP」卡片，Exit IP 合并成单页，说明性长文案全部删除/缩短（英文 default + `values-zh`）：
+  - **首页「出口 IP」卡片**（模式≠关闭时）：`Exit IP` + 模式短标签（`Auto`/`Manual`）+ `Details`；**Node 行**（当前主策略组节点短名，点击弹 `Choose node` 单选对话框，点一项立即 `patchSelector` 切换并刷新首页）；**Exit IP 行**（小色点 + 当前出口 IP + 短状态 `OK`/`Not active`/`Unverified`/`No usable`/`Not pinned`，内核未运行显示 `—`）；**`SWITCH` 按钮** → 底部弹层列出当前节点域名的出口 IP 候选（`IP · 延迟 · 短状态`，已固定打 `✓`；优先上次扫描缓存，无缓存自动扫描并显示 `Scanning x/y…` + `Cancel`；`RESCAN` 重新扫描；`Auto` 开关 = 自动巡检开/关）；点一行立即固定并关闭。模式关闭时卡片只剩 `Exit IP is off` + `TURN ON`。首页不再放启用域名列表/巡检摘要等设置类内容。
+  - **Exit IP 页（Settings → Exit IP 直达，`ExitIpActivity`）**：Windows 式单页——`Mode`（Manual/Auto/Off）、`Node`（`All` + 节点，默认主策略组当前节点）、`Target`（E-Hentai / hanime1.me / Generic / 已存预设）+ `TARGETS & PRESETS`、`SCAN`（选节点=单节点扫描；选 `All`=扫描启用域名并自动固定）、结果表（`IP` / `✓` 或 `✗ 实际IP` / 短状态 · 延迟 / `PIN`→`PINNED`）、`Pinned` 列表（IP / 域名简称 / 短状态 / 来源·延迟·时间 / `UNPIN`，`CLEAR ALL`）、自动区（`Auto` 开关、间隔 + `SAVE`、`PATROL NOW`、`SCAN ALL & AUTO-PIN`、短状态 `Scanning…`/`Done…`/`Last · Next`）、可折叠 `Enabled domains n/total`（全选/清空/复选）。
+  - **目标与预设子页（`ExitIpTargetsActivity`）**：`Quick preset`（URL + `FETCH` → 状态/标题/耗时/方式 + `OK`/`Blocked`，草稿填入表单）、`Preset` 下拉（`New`/已存预设）、表单（Name/URL/OK/Limited/Blocked keywords/Status codes/Follow redirects/Cloudflare check）、`SAVE`/`DELETE`。
+  - 数据/行为沿用第三阶段 v3：**模式三选一**（自动/手动/关闭，默认手动；v2 迁移 `auto.enabled=true`→自动否则手动、已固定域名默认启用）；**只有启用的域名**参与自动扫描/固定/巡检；未启用域名 pin 保留但不应用、不巡检、不覆盖、不删除；手动 `PIN` 会自动启用该域名；`exit-ip-pins.json` v3（`version/mode/enabledHosts/target/auto/pins/items`，兼容 v2/v1）；`IClashManager` 保留全部旧接口并新增 `exitIpHome`/`exitIpSetMode`/`exitIpSetEnabledHosts`/`exitIpSetTarget`/`exitIpNodePicker`/`exitIpCandidates`；单节点扫描未带 target 时用全局 target。
 - 出口池发现：DoH（dns.alidns.com）找权威 NS 的 IP → 直接向 NS 的 53 端口发 UDP DNS 查询收集池 → 不足时 DoH 递归补充。
 - 并行探测：临时把「只改 name/server 的克隆节点 + 本地 mixed 监听端口（proxy=克隆名）」注入当前内核配置，经各端口请求目标站点并
   用 `api.ipify.org` 校验出口 IP；判定顺序 `banned → blocked → ok → failed / timeout`。
@@ -306,6 +289,7 @@ size/minSdk 等）、按 versionCode 比较、APK URL 兜底推断、SHA-256、�
   原地更新）；详情页 Generic 表单字段持久化为全局目标。CI：run `52289556279` → Release `android-v2.11.39-build.20`
   （`versionCode 211059`、APK 131,974,192 B、sha256 `cce1c7c3…f60662`，`apksigner` v1/v2/v3=true + 证书一致、`aapt2` 无
   `application-debuggable`），AVD 上覆盖安装 build.20 后首页卡片/设置页/详情页正常。
+- UI 重构（第四阶段：首页快捷区 + 单页 Exit IP）：单测 107 个全过（原 102 + 新增 5：`buildExitIpNodePicker` 主组/嵌套/兜底、`buildExitIpCandidates` 排序/固定项兜底/空 job）；本地 debug 构建（`-PbuildNumber=300/301`，x86_64）AVD test35 E2E：首页紧凑 Exit IP 卡片（`Exit IP / Manual / DETAILS`、`Node 🇲🇾马来-A(通用) ›`、`● — Unverified` → VPN 后 `● 20.230.246.46 OK`）；`Choose node` 对话框（主组 10 节点单选，当前项打勾）点选即切并刷新；`SWITCH` 弹层首次无缓存自动扫描 → 候选按延迟排序（`IP · 延迟 · 短状态`）→ 点行即固定并关闭、首页变 `85.211.255.50 OK`；重开立显缓存且 `✓` 迁移；`RESCAN` 进度 `Scanning 0/4…` + `CANCEL`；弹层 `Auto` 开关 = mode auto/manual；Exit IP 页（Settings → Exit IP 直达）`Mode/Node(默认主组当前节点)/Target` 三行下拉 + `TARGETS & PRESETS`、`SCAN`（Generic 目标，logcat 仅 `api.ipify.org`）→ `OK 4 · …`、`PIN`→`PINNED`、Pinned 列表（含禁用域名 `Not enabled`）、间隔 `SAVE`、`Auto` 开关（`Last 04:50 · Next 04:57`）、`PATROL NOW`（`checked 1 auto pin(s): keep 1`）、`SCAN ALL & AUTO-PIN`（`Done 2/2 · 1 pinned`）、`Enabled domains 2/10` 折叠/勾选/取消；Mode→Off 首页只剩 `Exit IP is off` + `TURN ON`，切回 Manual 恢复；目标与预设子页 `FETCH`（`HTTP 200 · - · 1336 ms · proxy / OK`）→ `SAVE` → Target 下拉出现 `ipify` 并选中 → 切回 Generic → `DELETE` 清空；期间修复两个 bug（单节点 SCAN 未带 target 误用 E-Hentai → 改用全局 target；Exit IP 页 Node 默认成 `All` → 默认 `defaultNode`）。CI 结果见下一条（文档提交触发）。
 - 完整命令原文、输出与未验证项见 `docs/exit-ip-picker-android.md`。
 
 ### 已知限制
@@ -352,10 +336,12 @@ size/minSdk 等）、按 versionCode 比较、APK URL 兜底推断、SHA-256、�
   `com.github.kr328.clash.**` 的 serialization keep（含 `-keepattributes Signature, *Annotation*, …`）与 JNI keep 不能删，
   否则 release 变体会再次读不出 Exit IP 数据/更新配置；本地构建 release APK 需要给 `TMP/TEMP/GOCACHE` 留足空间。
   release 变体的运行验证只在 AVD x86_64（模拟器）上做过，真机 / arm64 / 32 位 release APK 未运行验证。
-- **UI 重构（第三阶段）的限制**：首页「当前节点」在服务未运行时只回退到本地 SelectionDao 记录（没经应用改选过时显示 `—`）；
-  首页卡片 3 秒轮询（出口 IP 10 秒缓存、内核未运行时不发网）；「启用的配置」只列当前 profile 的域名节点（其它 profile 的
-  启用项保留但暂不显示）；模式/启用项/目标改动会即时重载内核（改 hosts，连接短暂中断）；首页启用列表未做折叠（很多域名时
-  卡片较长）；详情页不再有自动模式开关/间隔输入（移到设置页）。
+- **UI（第四阶段）的限制**：「切换」弹层的候选只来自当前主策略组选中节点域名的出口池（上一次单节点扫描/弹层自动扫描的 `job`
+  内存缓存，进程重启后需重新扫描；不可切换其它域名，先切节点或到 Exit IP 页扫描）；弹层内取消扫描后该域名缓存变为已取消的空结果
+  （再次打开只显示已固定行，需 `RESCAN`）；首页 `Choose node` 对话框只列主策略组（优先 `🚀 节点选择`）的节点成员，嵌套组选中的
+  当前项按解析结果打勾（不列组名、不能选策略组）；节点切换用现有 `patchSelector` 不重载内核，固定仍重载内核（连接短暂中断）；
+  首页 3 秒轮询 + 事件刷新、弹层扫描中每秒轮询、出口 IP 10 秒缓存；Exit IP 页的 `All` 节点=扫描启用的域名并自动固定（不再有
+  「扫描全部节点（含未启用）」入口）。
 - 内核 Alpha 分支与上游 CMFA 保持同版本基线（v2.11.39 / mihomo `Alpha` 子模块当前提交）；本 fork 的改动尽量收敛在
   `service/.../exitip/`、`design/ExitIp*`、`ExitIpActivity`、`core` 桥接层和 `ConfigurationModule` 一处加载调用，便于后续同步上游。
 

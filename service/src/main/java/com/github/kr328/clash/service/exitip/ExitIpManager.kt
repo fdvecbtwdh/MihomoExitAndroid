@@ -208,6 +208,144 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
 
     // ---------------------------------------------------------------- home screen
 
+    // ---------------------------------------------------------------- home: node picker + switch sheet
+
+    /** Node list of the main selector group for the home node picker dialog. Never throws. */
+    suspend fun nodePicker(): String {
+        return try {
+            exitIpJson.encodeToString(ExitIpResult.serializer(), ExitIpResult(ok = true, nodePicker = buildNodePicker()))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("exit-ip: node picker failed: ${errorMessage(e)}", e)
+            try {
+                exitIpJson.encodeToString(ExitIpResult.serializer(), ExitIpResult(ok = false, error = errorMessage(e)))
+            } catch (e2: Exception) {
+                """{"ok":false,"error":"node picker failed"}"""
+            }
+        }
+    }
+
+    private suspend fun buildNodePicker(): ExitIpNodePickerView {
+        val active = activeProfile()
+        val meta = active?.let { ExitIpCoreLoader.configMeta(it.second) }
+        val nodes = collectExitIpNodes(meta?.proxies ?: emptyList())
+        val baseGroups = collectExitIpGroups(meta?.groups ?: emptyList(), nodes)
+        val runtimeStates = if (meta != null) groupStates() else emptyMap()
+        val db = active?.let { dbSelections(it.first) } ?: emptyMap()
+        val groups = baseGroups.map { g -> g.copy(now = runtimeStates[g.name]?.now ?: db[g.name] ?: "") }
+        val picker = buildExitIpNodePicker(nodes, groups)
+        return ExitIpNodePickerView(group = picker.group, current = picker.current, nodes = picker.nodes)
+    }
+
+    /**
+     * Candidates of the current node's domain for the home "switch exit IP" sheet. Reuses the last
+     * finished scan for this node when available, otherwise starts one (see [ExitIpCandidatesRequest.rescan]).
+     * Never throws.
+     */
+    suspend fun candidates(requestJson: String): String {
+        return try {
+            val request = if (requestJson.isBlank()) {
+                ExitIpCandidatesRequest()
+            } else {
+                exitIpJson.decodeFromString<ExitIpCandidatesRequest>(requestJson)
+            }
+            val view = buildCandidates(request.rescan)
+            exitIpJson.encodeToString(ExitIpResult.serializer(), ExitIpResult(ok = true, candidates = view))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("exit-ip: candidates failed: ${errorMessage(e)}", e)
+            try {
+                exitIpJson.encodeToString(ExitIpResult.serializer(), ExitIpResult(ok = false, error = errorMessage(e)))
+            } catch (e2: Exception) {
+                """{"ok":false,"error":"candidates failed"}"""
+            }
+        }
+    }
+
+    private suspend fun buildCandidates(rescan: Boolean): ExitIpCandidatesView {
+        val active = activeProfile()
+        val store = pinsStore.loadStore()
+        val mode = normalizeExitIpMode(store.mode)
+        val meta = active?.let { ExitIpCoreLoader.configMeta(it.second) }
+        val nodes = collectExitIpNodes(meta?.proxies ?: emptyList())
+        val baseGroups = collectExitIpGroups(meta?.groups ?: emptyList(), nodes)
+        val runtimeStates = if (meta != null) groupStates() else emptyMap()
+        val db = active?.let { dbSelections(it.first) } ?: emptyMap()
+        val groups = baseGroups.map { g -> g.copy(now = runtimeStates[g.name]?.now ?: db[g.name] ?: "") }
+        val current = resolveExitIpHomeNode(nodes, groups)
+        val nodeName = current.node
+        val host = current.host
+        val pinnedIp = if (host.isNotEmpty()) store.pins[host].orEmpty() else ""
+        if (nodeName.isEmpty() || host.isEmpty()) {
+            return ExitIpCandidatesView(mode = mode, node = nodeName, host = host, pinnedIp = pinnedIp)
+        }
+        var job0 = currentJob()
+        var matches = job0.state != "idle" && exitIpJobMatchesNode(job0, nodeName)
+        if (rescan || !matches) {
+            val runningForNode = matches && job0.state == "running"
+            var started = runningForNode
+            if (!runningForNode) {
+                // A scan for another node may still be running: cancel it first so the new scan can start.
+                if (job0.state == "running") {
+                    cancelRequested = true
+                    val running = scanJob
+                    if (running != null) {
+                        withTimeoutOrNull(3500) { running.join() }
+                    }
+                }
+                if (!isScanBusy() && !patrolRunning) {
+                    try {
+                        beginScan(
+                            ExitIpScanRequest(
+                                node = nodeName,
+                                target = exitIpTargetToInput(globalExitIpTarget(store)),
+                            )
+                        )
+                        started = true
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        return ExitIpCandidatesView(
+                            mode = mode, node = nodeName, host = host, pinnedIp = pinnedIp,
+                            error = errorMessage(e),
+                        )
+                    }
+                }
+            }
+            job0 = currentJob()
+            matches = job0.state != "idle" && exitIpJobMatchesNode(job0, nodeName)
+            if (!started && !matches) {
+                // Busy with a patrol / other scan: report "scanning" so the sheet keeps polling.
+                return ExitIpCandidatesView(
+                    mode = mode, node = nodeName, host = host, pinnedIp = pinnedIp,
+                    scanning = true, done = job0.done, total = job0.total,
+                )
+            }
+        }
+        if (matches && job0.state == "running") {
+            return ExitIpCandidatesView(
+                mode = mode, node = nodeName, host = host, pinnedIp = pinnedIp,
+                scanning = true, done = job0.done, total = job0.total,
+            )
+        }
+        if (matches && job0.state == "error") {
+            return ExitIpCandidatesView(
+                mode = mode, node = nodeName, host = host, pinnedIp = pinnedIp,
+                error = job0.error.ifBlank { "扫描失败" },
+            )
+        }
+        val ready = matches && job0.state == "done"
+        return ExitIpCandidatesView(
+            mode = mode,
+            node = nodeName,
+            host = host,
+            pinnedIp = pinnedIp,
+            ready = ready,
+            candidates = if (ready) buildExitIpCandidates(job0, pinnedIp) else emptyList(),
+        )
+    }
+
     /**
      * Lightweight home-screen card view: mode, current main-group node, actual egress IP +
      * derived badge, and one row per enabled config. Never throws.
@@ -478,7 +616,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
             } catch (rollbackError: Exception) {
                 Log.w("exit-ip: rollback reload failed: ${rollbackError.message}", rollbackError)
             }
-            throw IllegalStateException("重载内核失败：$originalError")
+            throw IllegalStateException("重载失败")
         }
         restoreSelectors(before, uuid)
         egressCache = EgressCache("", 0L)
@@ -535,19 +673,27 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
 
     suspend fun scan(requestJson: String): String = envelope(allowNetwork = false) {
         val request = exitIpJson.decodeFromString<ExitIpScanRequest>(requestJson)
+        beginScan(request)
+    }
+
+    /** Starts a single-node scan (throws when busy / invalid); shared by scan() and the candidates sheet. */
+    private suspend fun beginScan(request: ExitIpScanRequest) {
         if (isScanBusy() || patrolRunning) {
-            throw IllegalStateException("已有扫描/巡检任务在进行中，请等待完成或先取消")
+            throw IllegalStateException("正在扫描或巡检")
         }
         val nodeName = request.node.trim()
         if (nodeName.isEmpty()) throw IllegalArgumentException("未选择节点")
-        val active = activeProfile() ?: throw IllegalStateException("没有可用的订阅配置")
+        val active = activeProfile() ?: throw IllegalStateException("没有可用配置")
         val meta = ExitIpCoreLoader.configMeta(active.second) ?: throw IllegalStateException("读取配置失败")
         val node = collectExitIpNodes(meta.proxies).firstOrNull { it.name == nodeName }
-            ?: throw IllegalArgumentException("配置里找不到节点：$nodeName")
+            ?: throw IllegalArgumentException("找不到节点：$nodeName")
         if (node.host.isEmpty()) {
-            throw IllegalArgumentException("节点「$nodeName」的 server 不是域名（${node.server.ifEmpty { "未知" }}），没有出口 IP 池")
+            throw IllegalArgumentException("该节点无出口池")
         }
-        val target = normalizeExitIpTarget(request.target)
+        // Explicit request target > global target (default Generic: status + CF rules).
+        val target = normalizeExitIpTarget(
+            request.target ?: exitIpTargetToInput(globalExitIpTarget(pinsStore.loadStore()))
+        )
         val timeoutMs = clampExitIpTimeout(request.timeoutSeconds) * 1000
         val workers = clampExitIpWorkers(request.workers)
         val started = System.currentTimeMillis()
@@ -569,7 +715,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
                 discoverExitIpPool(transport, startJob.host, DiscoverExitIpPoolOptions(shouldStop = { cancelRequested }))
             }
             if (cancelRequested) throw ExitIpScanCancelled()
-            if (pool.isEmpty()) throw IllegalStateException("没有发现该节点域名的出口 IP（DNS 查询无结果）")
+            if (pool.isEmpty()) throw IllegalStateException("无出口 IP")
             updateJobIfCurrent(startJob.startedAt) {
                 it.copy(
                     pool = pool,
@@ -645,7 +791,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
             if (ready) return
             delay(100)
         }
-        throw IllegalStateException("临时探测端口未就绪（可能有本地端口被占用）")
+        throw IllegalStateException("探测端口未就绪")
     }
 
     private fun isPortOpen(port: Int): Boolean {
@@ -717,22 +863,22 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
     suspend fun scanAll(requestJson: String): String = envelope(allowNetwork = false) {
         val request = exitIpJson.decodeFromString<ExitIpAutoScanRequest>(requestJson)
         if (isScanBusy() || patrolRunning) {
-            throw IllegalStateException("已有扫描/巡检任务在进行中，请等待完成或先取消")
+            throw IllegalStateException("正在扫描或巡检")
         }
         val store = pinsStore.loadStore()
         if (normalizeExitIpMode(store.mode) == EXIT_IP_MODE_OFF) {
-            throw IllegalStateException("出口 IP 已在设置中关闭，请先在 设置 → 出口 IP 开启")
+            throw IllegalStateException("出口 IP 已关闭")
         }
-        val active = activeProfile() ?: throw IllegalStateException("没有可用的订阅配置")
+        val active = activeProfile() ?: throw IllegalStateException("没有可用配置")
         val meta = ExitIpCoreLoader.configMeta(active.second) ?: throw IllegalStateException("读取配置失败")
         val nodes = collectExitIpNodes(meta.proxies)
         val allGrouped = groupExitIpNodesByHost(nodes)
-        if (allGrouped.isEmpty()) throw IllegalStateException("配置里没有 server 为域名的节点")
+        if (allGrouped.isEmpty()) throw IllegalStateException("没有域名节点")
         // Only enabled configs take part in auto scan / auto pin (the home screen shows them too).
         val enabled = store.enabledHosts.toSet()
         val grouped = allGrouped.filter { it.first in enabled }
         if (grouped.isEmpty()) {
-            throw IllegalStateException("没有启用的配置。请在 设置 → 出口 IP 启用要管理的配置")
+            throw IllegalStateException("先启用域名")
         }
         // Explicit request target > global target (default Generic: status + CF rules).
         val target = normalizeExitIpTarget(request.target ?: exitIpTargetToInput(globalExitIpTarget(store)))
@@ -1064,9 +1210,9 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
 
     suspend fun patrolNow(): String = envelope(allowNetwork = true) {
         val store = pinsStore.loadStore()
-        if (normalizeExitIpMode(store.mode) != EXIT_IP_MODE_AUTO) throw IllegalStateException("自动模式未开启")
-        if (patrolRunning) throw IllegalStateException("巡检进行中")
-        if (isScanBusy()) throw IllegalStateException("扫描进行中，请等待扫描结束")
+        if (normalizeExitIpMode(store.mode) != EXIT_IP_MODE_AUTO) throw IllegalStateException("自动未开启")
+        if (patrolRunning) throw IllegalStateException("正在巡检")
+        if (isScanBusy()) throw IllegalStateException("正在扫描")
         patrolRunning = true
         scope.launch { runPatrolSafely("manual") }
     }
@@ -1460,7 +1606,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
         return try {
             val request = exitIpJson.decodeFromString<ExitIpInspectRequest>(requestJson)
             val url = request.url.trim()
-            if (!isValidHttpUrl(url)) throw IllegalArgumentException("请输入有效的 http(s) URL")
+            if (!isValidHttpUrl(url)) throw IllegalArgumentException("URL 无效")
             val timeoutMs = clampExitIpTimeout(request.timeoutSeconds) * 1000
             val result = doInspect(url, timeoutMs)
             encodeResult(ok = true, error = "", allowNetwork = true, inspect = result)
@@ -1527,13 +1673,13 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
     suspend fun pin(requestJson: String): String = envelope(allowNetwork = true) {
         val request = exitIpJson.decodeFromString<ExitIpPinRequest>(requestJson)
         if (isScanBusy() || patrolRunning) {
-            throw IllegalStateException("扫描/巡检进行中，请等待结束后再固定")
+            throw IllegalStateException("正在扫描或巡检")
         }
         val host = normalizeHost(request.host)
         val ip = normalizeIpv4(request.ip)
         val before = pinsStore.loadStore()
         if (normalizeExitIpMode(before.mode) == EXIT_IP_MODE_OFF) {
-            throw IllegalStateException("出口 IP 已在设置中关闭，请先在 设置 → 出口 IP 选择手动或自动模式")
+            throw IllegalStateException("出口 IP 已关闭")
         }
         val existing = before.items[host]
         val target = request.target?.let { normalizeExitIpTarget(it) }
@@ -1544,7 +1690,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
         val targetChanged = request.target != null && target != existing?.target
         val delayChanged = request.delayMs != null && existing?.delayMs != delayMs
         if (!pinsChanged && !enabledChanged && alreadyManual && !targetChanged && !delayChanged) return@envelope
-        val active = activeProfile() ?: throw IllegalStateException("没有可用的订阅配置")
+        val active = activeProfile() ?: throw IllegalStateException("没有可用配置")
         val previousIp = before.pins[host].orEmpty()
         val now = System.currentTimeMillis()
         val updatedMeta = ExitIpPinMeta(
@@ -1582,7 +1728,7 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
     suspend fun unpin(requestJson: String): String = envelope(allowNetwork = true) {
         val request = exitIpJson.decodeFromString<ExitIpUnpinRequest>(requestJson)
         if (isScanBusy() || patrolRunning) {
-            throw IllegalStateException("扫描/巡检进行中，请等待结束")
+            throw IllegalStateException("正在扫描或巡检")
         }
         val before = pinsStore.loadStore()
         val afterPins: Map<String, String>

@@ -324,4 +324,97 @@ class ExitIpHomeSettingsTest {
         // pinned in storage but not applied (mode off / host disabled) -> verified only via `active`
         assertEquals(EXIT_IP_HOME_STATE_UNPINNED, deriveExitIpHomeItemState(true, "", "ok", null))
     }
+
+    // ------------------------------------------------------------------ node picker (home dialog)
+
+    @Test
+    fun nodePickerListsMainGroupNodesAndResolvedCurrent() {
+        val groups = listOf(
+            group("🐟 漏网之鱼", "select", "🇯🇵日本-A"),
+            group("🚀 节点选择", "select", "🇲🇾马来-A"),
+        )
+        val picker = buildExitIpNodePicker(nodes, groups)
+        assertEquals("🚀 节点选择", picker.group)
+        assertEquals("🇲🇾马来-A", picker.current)
+        assertEquals(listOf("🇲🇾马来-A", "🇯🇵日本-A", "DirectIP"), picker.nodes)
+    }
+
+    @Test
+    fun nodePickerFollowsNestedSelectionAndFallsBack() {
+        val nested = listOf(
+            group("🚀 节点选择", "select", "♻️ 自动选择"),
+            group("♻️ 自动选择", "url-test", "🇯🇵日本-A"),
+        )
+        val picker = buildExitIpNodePicker(nodes, nested)
+        assertEquals("🚀 节点选择", picker.group)
+        assertEquals("🇯🇵日本-A", picker.current)
+        assertEquals(3, picker.nodes.size)
+
+        val fallback = listOf(group("proxy", "select", "🇲🇾马来-A"))
+        val picker2 = buildExitIpNodePicker(nodes, fallback)
+        assertEquals("proxy", picker2.group)
+        assertEquals("🇲🇾马来-A", picker2.current)
+
+        assertEquals(ExitIpNodePicker(), buildExitIpNodePicker(emptyList(), emptyList()))
+        assertEquals(ExitIpNodePicker(), buildExitIpNodePicker(nodes, listOf(group("empty", "select", "🇲🇾马来-A").copy(members = emptyList()))))
+    }
+
+    // ------------------------------------------------------------------ switch sheet candidates
+
+    private fun okResult(delay: Long, egressOk: Boolean = true) = ExitIpProbeResult(
+        state = ExitIpProbeState.Ok, ok = true, status = 200, delayMs = delay,
+        egressIp = if (egressOk) "2.2.2.2" else "9.9.9.9", egressOk = egressOk,
+    )
+
+    @Test
+    fun candidatesSortUsableFirstThenPinnedThenOthers() {
+        val job = ExitIpJob(
+            state = "done",
+            node = "🇲🇾马来-A",
+            host = "hkv6c.example.com",
+            pool = listOf("1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4"),
+            results = mapOf(
+                "1.1.1.1" to ExitIpProbeResult(state = ExitIpProbeState.Timeout, delayMs = 8000),
+                "2.2.2.2" to okResult(300),
+                "3.3.3.3" to ExitIpProbeResult(state = ExitIpProbeState.Banned, delayMs = 120),
+                "4.4.4.4" to ExitIpProbeResult(state = ExitIpProbeState.Ok, delayMs = 200, egressOk = false),
+            ),
+            total = 4,
+            done = 4,
+        )
+        val rows = buildExitIpCandidates(job, pinnedIp = "2.2.2.2")
+        assertEquals(listOf("2.2.2.2", "3.3.3.3", "4.4.4.4", "1.1.1.1"), rows.map { it.ip })
+        assertEquals("ok", rows[0].state)
+        assertEquals(300L, rows[0].delayMs)
+        assertTrue(rows[0].usable)
+        assertTrue(rows[0].pinned)
+        assertEquals("banned", rows[1].state)
+        assertEquals("ok", rows[2].state)
+        assertFalse(rows[2].usable) // egress mismatch -> not usable
+        assertEquals("timeout", rows[3].state)
+    }
+
+    @Test
+    fun candidatesIncludePinnedEvenWhenNotInPool() {
+        val job = ExitIpJob(
+            state = "done", node = "n", host = "h.example.com",
+            pool = listOf("1.1.1.1"), results = mapOf("1.1.1.1" to okResult(500)), total = 1, done = 1,
+        )
+        val rows = buildExitIpCandidates(job, pinnedIp = "9.9.9.9")
+        assertEquals(listOf("1.1.1.1", "9.9.9.9"), rows.map { it.ip })
+        assertTrue(rows[1].pinned)
+        assertFalse(rows[1].usable)
+        assertEquals("", rows[1].state)
+    }
+
+    @Test
+    fun candidatesHandleNullJobAndMissingResults() {
+        assertEquals(emptyList<ExitIpCandidateView>(), buildExitIpCandidates(null, "1.2.3.4"))
+        val pending = ExitIpJob(state = "running", node = "n", host = "h", pool = listOf("1.1.1.1"), total = 1)
+        val rows = buildExitIpCandidates(pending, "")
+        assertEquals(1, rows.size)
+        assertEquals("pending", rows[0].state)
+        assertFalse(rows[0].usable)
+        assertFalse(rows[0].pinned)
+    }
 }

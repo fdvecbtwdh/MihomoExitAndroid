@@ -23,7 +23,11 @@ import com.github.kr328.clash.util.stopClashService
 import com.github.kr328.clash.util.withClash
 import com.github.kr328.clash.util.withProfile
 import com.github.kr328.clash.core.bridge.*
-import com.github.kr328.clash.service.exitip.ExitIpAutoScanRequest
+import com.github.kr328.clash.service.exitip.EXIT_IP_MODE_AUTO
+import com.github.kr328.clash.service.exitip.EXIT_IP_MODE_MANUAL
+import com.github.kr328.clash.service.exitip.ExitIpCandidatesRequest
+import com.github.kr328.clash.service.exitip.ExitIpPinRequest
+import com.github.kr328.clash.service.exitip.ExitIpSetModeRequest
 import com.github.kr328.clash.service.exitip.exitIpJson
 import com.github.kr328.clash.update.UpdateCenter
 import com.github.kr328.clash.update.UpdateManifest
@@ -88,62 +92,86 @@ class MainActivity : BaseActivity<MainDesign>() {
                         else -> Unit
                     }
                 }
-                design.requests.onReceive {
-                    when (it) {
-                        MainDesign.Request.ToggleStatus -> {
-                            if (clashRunning)
-                                stopClashService()
-                            else
-                                design.startClash()
-                        }
-                        MainDesign.Request.OpenProxy ->
-                            startActivity(ProxyActivity::class.intent)
-                        MainDesign.Request.OpenProfiles ->
-                            startActivity(ProfilesActivity::class.intent)
-                        MainDesign.Request.OpenProviders ->
-                            startActivity(ProvidersActivity::class.intent)
-                        MainDesign.Request.OpenLogs -> {
-                            if (LogcatService.running) {
-                                startActivity(LogcatActivity::class.intent)
-                            } else {
-                                startActivity(LogsActivity::class.intent)
+                design.requests.onReceive { req ->
+                    try {
+                        when (req) {
+                            MainDesign.Request.ToggleStatus -> {
+                                if (clashRunning)
+                                    stopClashService()
+                                else
+                                    design.startClash()
                             }
-                        }
-                        MainDesign.Request.OpenSettings ->
-                            startActivity(SettingsActivity::class.intent)
-                        MainDesign.Request.OpenHelp ->
-                            startActivity(HelpActivity::class.intent)
-                        MainDesign.Request.OpenAbout ->
-                            design.showAbout(queryAppVersionName())
-                        MainDesign.Request.OpenExitIpDetails ->
-                            startActivity(ExitIpActivity::class.intent)
-                        MainDesign.Request.OpenExitIpSettings ->
-                            startActivity(ExitIpSettingsActivity::class.intent)
-                        MainDesign.Request.ExitIpQuickAction -> {
-                            try {
-                                val json = if (design.exitIpAutoMode) {
-                                    withClash { exitIpPatrolNow() }
+                            MainDesign.Request.OpenProxy ->
+                                startActivity(ProxyActivity::class.intent)
+                            MainDesign.Request.OpenProfiles ->
+                                startActivity(ProfilesActivity::class.intent)
+                            MainDesign.Request.OpenProviders ->
+                                startActivity(ProvidersActivity::class.intent)
+                            MainDesign.Request.OpenLogs -> {
+                                if (LogcatService.running) {
+                                    startActivity(LogcatActivity::class.intent)
                                 } else {
-                                    val payload = exitIpJson.encodeToString(
-                                        ExitIpAutoScanRequest.serializer(),
-                                        ExitIpAutoScanRequest()
-                                    )
-                                    withClash { exitIpScanAll(payload) }
+                                    startActivity(LogsActivity::class.intent)
                                 }
-                                design.applyExitIpHome(json)
+                            }
+                            MainDesign.Request.OpenSettings ->
+                                startActivity(SettingsActivity::class.intent)
+                            MainDesign.Request.OpenHelp ->
+                                startActivity(HelpActivity::class.intent)
+                            MainDesign.Request.OpenAbout ->
+                                design.showAbout(queryAppVersionName())
+                            MainDesign.Request.OpenExitIpPage ->
+                                startActivity(ExitIpActivity::class.intent)
+                            MainDesign.Request.ExitIpPickNode ->
+                                design.renderExitIpNodePicker(withClash { exitIpNodePicker() })
+                            is MainDesign.Request.ExitIpSelectNode -> {
+                                val ok = withClash { patchSelector(req.group, req.name) }
+                                if (!ok) design.showToast(DesignR.string.exit_ip_request_failed, ToastDuration.Short)
                                 refreshExitIpHome(design)
-                            } catch (e: Exception) {
-                                design.showExceptionToast(e)
+                            }
+                            MainDesign.Request.ExitIpOpenSwitch ->
+                                design.showExitIpSwitchSheet()
+                            is MainDesign.Request.ExitIpCandidates ->
+                                refreshExitIpCandidates(design, req.rescan)
+                            MainDesign.Request.ExitIpCancelScan -> {
+                                withClash { exitIpCancelScan() }
+                                refreshExitIpCandidates(design, false)
+                            }
+                            is MainDesign.Request.ExitIpPinCandidate -> {
+                                val payload = exitIpJson.encodeToString(
+                                    ExitIpPinRequest.serializer(),
+                                    ExitIpPinRequest(host = req.host, ip = req.ip, delayMs = req.delayMs)
+                                )
+                                val ok = design.applyExitIpResult(withClash { exitIpPin(payload) })
+                                if (ok) {
+                                    design.dismissExitIpSwitchSheet()
+                                    refreshExitIpHome(design)
+                                }
+                            }
+                            is MainDesign.Request.ExitIpSetAuto -> {
+                                val payload = exitIpJson.encodeToString(
+                                    ExitIpSetModeRequest.serializer(),
+                                    ExitIpSetModeRequest(
+                                        mode = if (req.enabled) EXIT_IP_MODE_AUTO else EXIT_IP_MODE_MANUAL
+                                    )
+                                )
+                                design.applyExitIpResult(withClash { exitIpSetMode(payload) })
+                                refreshExitIpCandidates(design, false)
+                                refreshExitIpHome(design)
                             }
                         }
+                    } catch (e: Exception) {
+                        design.showExceptionToast(e)
                     }
                 }
                 ticker.onReceive {
                     tickCount++
                     if (clashRunning) design.fetchTraffic()
-                    // Exit IP home card: refresh every 3 s while visible (10 s egress cache in the
+                    // Exit IP quick area: refresh every 3 s while visible (10 s egress cache in the
                     // service keeps the network probe cheap); also refreshed on lifecycle events.
                     if (tickCount % 3 == 0L) refreshExitIpHome(design)
+                    // "Switch exit IP" sheet: poll the running candidate scan once a second.
+                    if (design.exitIpSheetScanning) refreshExitIpCandidates(design, false)
                 }
             }
         }
@@ -151,9 +179,21 @@ class MainActivity : BaseActivity<MainDesign>() {
 
     private suspend fun refreshExitIpHome(design: MainDesign) {
         try {
-            design.applyExitIpHome(withClash { exitIpHome() })
+            design.applyExitIpResult(withClash { exitIpHome() })
         } catch (e: Exception) {
             // Keep the last rendered card; the main screen must stay usable without the service.
+        }
+    }
+
+    private suspend fun refreshExitIpCandidates(design: MainDesign, rescan: Boolean) {
+        try {
+            val payload = exitIpJson.encodeToString(
+                ExitIpCandidatesRequest.serializer(),
+                ExitIpCandidatesRequest(rescan = rescan)
+            )
+            design.applyExitIpResult(withClash { exitIpCandidates(payload) })
+        } catch (e: Exception) {
+            // Keep the sheet state; a failed request simply leaves the last rendered list.
         }
     }
 

@@ -913,6 +913,49 @@ Release 的 `latest-android.json` 解码 + versionCode 比较正常；启动 VPN
   - 详情页选中/扫描 Generic 目标时把表单里的实际字段持久化为全局目标（不再只写默认 Generic 值）。
 - **CI release**：`baab0f34` → run `52282288325`（#17）→ `android-v2.11.39-build.17`（`versionCode 211056`，APK 131,973,538 B，sha256 `ce959058…031f87`）；`30461934` → run `52284954606`（#18）→ build.18；`17c74c17` → run `52287689444`（#19）→ `build.19`（211058，131,973,721 B）；`dc0d5cd5` → run `52289556279`（#20）→ **`android-v2.11.39-build.20`**（`versionCode 211059`、`2.11.39-build.20.Alpha`、APK `mihomoexit-android-2.11.39-build.20.Alpha.apk` 131,974,192 B、sha256 `cce1c7c319abd467261dffb3b0b4070a497d1a4d5b5b47b0e6ea126958f60662`；本机 `apksigner` v1/v2/v3=true + 证书 `36c772b8…`、`aapt2`：versionCode 211059 / minSdk 21 / targetSdk 35 / 无 `application-debuggable`；manifest `variant: release`、`debuggable: false`、`signature: v1=v2=v3=true`）。AVD 上 `adb install -r -d` 装 build.20（覆盖 debug build.204，数据保留）：首页卡片（Manual / 当前节点 🚀 节点选择 → 🇺🇸美国-A(通用) / `Unverified · core not running` / `Enabled configs (2)` / 两行 pin）、`Configs` → 设置页（模式/间隔/启用列表 2/10）、`Details` → 详情页均正常。
 
+## 第四阶段：首页快捷区 + 单页 Exit IP（Windows 式精简）
+
+针对「手机版不直观、废话多」的反馈重做首页与 Exit IP 页面：首页只保留「连接卡片 + 出口 IP 快捷区」，Exit IP 合并成 Windows 风格的直观单页，说明性长句/提示/括号解释全部删除或缩短（英文 default + `values-zh` 同步）。
+
+### 首页（MainActivity）
+- 大连接卡片（Stopped / Running，点它启停）保持不变。
+- 连接卡片下方新增紧凑「出口 IP」卡片（模式 ≠ off 时；`exit-ip-pins.json` 的 mode 仍为 auto / manual / off）：
+  - 标题行 `Exit IP` + 模式短标签（`Auto` / `Manual`）+ `Details`（→ Exit IP 页）。
+  - **Node 行**（`Node` + 当前主策略组选中节点短名 + `›`）：点击弹 `Choose node` 单选对话框（主 Selector 组 `🚀 节点选择` 的节点，当前项打勾）；点一项 → 现有 `patchSelector` 立即切换并刷新首页（3 s 轮询 + 事件刷新），失败短提示。IPC：`exitIpNodePicker()` → `ExitIpNodePickerView{group,current,nodes}`（纯函数 `buildExitIpNodePicker`）。
+  - **Exit IP 行**：小色点（绿=可用 / 红=未生效 / 橙=无可用 / 灰=未校验·未固定）+ 当前出口 IP（内核未运行时 `—`）+ 短状态（`OK` / `Not active` / `Unverified` / `No usable` / `Not pinned`）。
+  - **`SWITCH` 按钮** → 底部弹层（`dialog_exit_ip_switch.xml`，`AppBottomSheetDialog`）：
+    - 标题 `Switch exit IP` + 域名简称（如 `hkv6c`）；候选列表（`item_exit_ip_candidate.xml`：`IP` + `延迟 · 短状态`（OK/Limited/Blocked/Timeout/Failed）+ 已固定行右侧 `✓`）；点一行立即固定（`exitIpPin`，热重载 + Selector 恢复）并关闭弹层、刷新首页；已固定行点击无效。
+    - 候选来源：当前节点域名**上一次单节点扫描**的结果（`job` 内存缓存，与 Exit IP 页共享）；无缓存 / `RESCAN` 时自动发起扫描并显示 `Scanning x/y…` + `Cancel`（扫描中每秒轮询 `exitIpCandidates()`）；底部 `Auto` 开关 = 自动巡检开/关（`exitIpSetMode(auto|manual)`）。
+    - IPC：`exitIpCandidates(ExitIpCandidatesRequest{rescan})` → `ExitIpCandidatesView{host,node,mode,pinnedIp,scanning,done,total,ready,error,candidates[{ip,state,delayMs,pinned,usable}]}`；候选排序纯函数 `buildExitIpCandidates`（可用按延迟升序 → 已固定 → 其它；固定 IP 不在池里也列出）。
+  - **模式=关闭** 时卡片只剩一行：`Exit IP is off` + `TURN ON`（点击进 Exit IP 页）。
+  - 首页不再显示启用域名列表 / 巡检摘要 / 间隔 / 预设等设置类内容。
+
+### Exit IP 页（Settings → Exit IP 直达；合并原「设置配置页 + 详情页」）
+`ExitIpActivity` / `ExitIpDesign` / `design_exit_ip.xml` 重写为 Windows 风格单页（原 `ExitIpSettingsActivity/Design`、`design_exit_ip_settings.xml`、`item_main_exit_ip_row.xml` 已删除）：
+- 顶部三行下拉：`Mode`（Manual/Auto/Off）、`Node`（`All` + 节点；默认 = 主策略组当前节点）、`Target`（E-Hentai / hanime1.me / Generic / 已存预设 / 自定义）+ `TARGETS & PRESETS`（→ 子页）。
+- `SCAN` 大按钮（运行中显示 `Cancel`）：选具体节点 → 单节点扫描（目标 = 全局 target）；选 `All` → 扫描启用域名并自动固定最低延迟（同 `SCAN ALL & AUTO-PIN`）。完成摘要 `OK n · Limited n · Blocked n · Timeout n · Failed n`。
+- 结果表（`item_exit_ip_result.xml`）：`IP` / 出口校验 `✓` 或 `✗ 实际IP` / `短状态 · 延迟` / `PIN`（→ `PINNED`）。
+- `Pinned` 列表（`item_exit_ip_pin.xml` 精简为 IP、域名简称、短状态 `OK`/`Not active`/`Unverified`/`No usable`/`Not enabled`、`来源 · 延迟 · HH:mm`、`UNPIN`；`CLEAR ALL`）。
+- 自动区：`Auto` 开关（= mode auto/manual，off 时禁用）+ 间隔输入 + `SAVE`；`PATROL NOW`（仅自动模式）；`SCAN ALL & AUTO-PIN`（+ 运行中 `Cancel`）；短状态行（`Scanning x/y` / `Done x/y · n pinned` / `Last HH:mm · Next HH:mm` / `Patrolling…`）。
+- `Enabled domains n/total ▸` 可折叠区：展开后 `SELECT ALL` / `CLEAR` + 复选列表（节点名 + `域名 · 已固定IP`；同域名多节点合并显示节点名）。沿用上轮 pending + 原地更新逻辑。
+- **目标与预设子页**（`ExitIpTargetsActivity/Design` + `design_exit_ip_targets.xml`，新）：`Quick preset`（URL + `FETCH` → `HTTP 200 · 标题 · ms · via` + `OK`/`Blocked: reason`，建议草稿填入下方表单）、`Preset` 下拉（`New` + 已存预设；选中载入表单并显示 `DELETE`）、表单（`Name`/`URL`/`OK keywords`/`Limited keywords`/`Blocked keywords`/`Status codes`/`Follow redirects`/`Cloudflare check`）+ `SAVE`/`DELETE`。无长说明。
+- 删除的旧文案/控件：`Scanning briefly reloads the core configuration…`、节点域名说明、目标说明、结果按节点提示、`No results yet. Choose a node and tap…`、`Mode: … · change it in Settings → Exit IP`、`Enable in settings`、`Auto mode off. Enable it…` 等长句；`IClashManager` 原 IPC 全部保留（v3 存储/迁移、自动巡检/切换、手动固定、预设、快捷生成、更新等逻辑未变），新增 `exitIpNodePicker` / `exitIpCandidates`。
+- 管理器内部：`scan()` 拆出 `beginScan()`（单节点扫描与候选扫描复用）；**单节点扫描未带 target 时使用全局 target**（不再退到 E-Hentai）；错误消息缩短（`正在扫描或巡检`、`没有可用配置`、`读取配置失败`、`找不到节点`、`该节点无出口池`、`无出口 IP`、`先启用域名`、`出口 IP 已关闭`、`自动未开启`、`正在巡检`、`正在扫描`、`URL 无效`、`重载失败`、`探测端口未就绪`）。
+
+### 验证记录（2026-12-29，Windows + AVD test35，debug build.300 / 301）
+- 单测：`.\gradlew.bat --console=plain :service:testAlphaDebugUnitTest :app:testAlphaDebugUnitTest` → BUILD SUCCESSFUL，**107/107**（service 97 = 上轮 92 + 新增 5：`buildExitIpNodePicker` 主组/嵌套/兜底/空；`buildExitIpCandidates` 排序/固定项兜底/空 job/egress 不一致不算可用；app 10）。
+- 构建：`.\gradlew.bat --console=plain :app:assembleAlphaDebug "-PbuildNumber=300" -x downloadGeoFiles`（→ 301 修复后重建）→ BUILD SUCCESSFUL（x86_64，62.3 MB）。
+- 首页卡片：VPN 停时 `Exit IP / Manual / DETAILS`、`Node 🇲🇾马来-A(通用) ›`、`Exit IP ● — Unverified`；启动 VPN 后 `● 20.230.246.46 OK`（🇺🇸美国-A）；切回 🇲🇾马来-A 后 `48.198.72.225 OK`。
+- 节点切换：点 Node 行 → `Choose node` 对话框（10 个节点，当前项打勾）；点 `🇲🇾马来-A(通用)` 后立即生效（logcat `match Match using 🚀 节点选择[🇲🇾马来-A(通用)]`），首页节点/出口 IP 刷新。
+- 切换弹层（首次无缓存）：点 `SWITCH` → `Switch exit IP / hkv6c / Scanning 0/0…` 自动扫描 → 候选按延迟排序（`85.211.255.50 2210 ms · OK`、`47.129.240.10 2218 ms · OK`、`48.198.72.225 2284 ms · OK ✓`、`85.211.252.211 3744 ms · OK`）；点一行 → `pinned hkv6c… -> 85.211.255.50`、弹层关闭、首页 `85.211.255.50 OK`；再次打开立即显示缓存且 `✓` 落到新固定行；`RESCAN` → `Scanning 0/4…` + `CANCEL`（中途取消后仅显示已固定行）→ 完成后候选更新；弹层 `Auto` 开关 on/off → `settings updated: mode=auto/manual`。
+- Exit IP 页（Settings → Exit IP / 首页 DETAILS）：`Mode Manual` / `Node 🇲🇾马来-A(通用)`（默认=主策略组当前节点）/ `Target Generic` + `TARGETS & PRESETS`；`SCAN` → `OK 4 · Limited 0 · Blocked 0 · Timeout 0 · Failed 0`（Generic 目标，logcat 仅 `api.ipify.org`）；结果行 `IP / ✓ / OK · 934 ms / PIN`；点 `PIN` → `pinned hkv6c… -> 85.211.252.211`、行变 `PINNED`、Pinned 列表更新（`hkv6c / 85.211.252.211 / OK / Manual · 1413 ms`）；禁用域名固定行 `hk 20.187.105.98 Not enabled Auto · 920 ms · 05:57`。
+- 自动区：间隔改 2 + `SAVE` → `interval=2`；`Auto` 开关 → `mode=auto`、状态 `Last 04:50 · Next 04:57`；`PATROL NOW` → `patrol (manual) completed: checked 1 auto pin(s): keep 1`（只巡检启用的 auto pin）、状态 `Last 04:55 · Next 04:57`；`SCAN ALL & AUTO-PIN` → `Scanning 1/2…` + `CANCEL` → `Done 2/2 · 1 pinned`（手动固定保留、只处理启用域名）。
+- 启用域名折叠区：`Enabled domains 2/10 ▸` 点开 → `SELECT ALL`/`CLEAR` + 10 行复选（节点名 + `域名 · 已固定IP`）；点 `hk` → `enabled=3`、`3/10`；再点取消 → `2/10`。
+- 模式 Off：Exit IP 页 Mode → Off → 首页卡片只剩 `Exit IP is off` + `TURN ON`；点 `TURN ON` 进 Exit IP 页；Mode 切回 Manual → 首页卡片恢复（`85.211.252.211 OK`）。
+- 目标与预设子页：`TARGETS & PRESETS` → Quick preset 输入 `https://api.ipify.org?format=json` → `FETCH` → `HTTP 200 · - · 1336 ms · proxy / OK`，表单预填 `ipify`；`SAVE` → `exit-ip-presets.json` 出现 `ipify`、Preset 下拉变 `ipify`；回 Exit IP 页 Target 下拉出现 `ipify`，选中 → `target=ipify`，切回 Generic；再进子页选 `ipify` → `DELETE` → presets 清空、下拉回 `New`、DELETE 隐藏。
+- 回归：Settings → Exit IP 打开合并页（旧配置页已删除）；大连接卡片启停 / Proxy / Profile / Logs / About 未改；首页卡片仅在取得 home 数据后显示、内核未运行时不发网。
+- 期间发现并修复（`build.301`）：单节点 SCAN 请求未带 target 时误用 E-Hentai（应为全局 target Generic；该次测试观察到 4 次 e-hentai 探测，修复后仅 `api.ipify.org`）；Exit IP 页 Node 默认成了 `All`（应为默认节点 `defaultNode`）。
+
 ## 已知限制
 
 - **扫描会短暂重载内核**：Android 端内核是进程内 `.so`，没有独立临时内核进程，扫描时临时把克隆节点 + mixed listeners 加进
@@ -991,6 +1034,15 @@ Release 的 `latest-android.json` 解码 + versionCode 比较正常；启动 VPN
   - 详情页的自动模式开关与间隔输入已移除（统一到设置页）；`exitIpSetAuto` 旧 IPC 保留兼容。
   - 首页卡片的 enabled configs 行未做折叠（启用很多域名时卡片会较长，可滚动）。
   - 本轮 E2E 用本地 debug 构建（build.200/201）；CI release 构建（见收尾）做了安装与首页/设置/详情页冒烟。
+
+- **第四阶段（首页快捷区 + 单页 Exit IP）的限制**：
+  - 「SWITCH」弹层的候选只来自当前主策略组选中节点域名的出口池（该域名上一次单节点扫描或弹层自动扫描留在内存的 `job` 结果）；进程重启后需重新扫描；不能切换其它域名的出口，需先切节点或到 Exit IP 页扫描。
+  - 弹层扫描中途取消会把该域名的缓存置为已取消的空结果，再次打开只显示已固定行，需点 `RESCAN`。
+  - 首页 `Choose node` 对话框只列主策略组（优先 `🚀 节点选择`）的节点成员；嵌套组当前项按解析结果打勾，不列子组名、不能选策略组。
+  - 节点切换沿用现有 `patchSelector`（写 DB + 运行时），不重载内核；固定/取消固定仍重载内核（连接短暂中断）。
+  - 首页 3 秒轮询 + 事件刷新；弹层扫描中每秒轮询 `exitIpCandidates`；当前出口 IP 仍走 10 秒缓存；内核未运行时不发网。
+  - Exit IP 页 Node 下拉的 `All` = 扫描启用的域名并自动固定最低延迟（合并了原「扫描全部启用域名」入口）；不再提供「扫描全部节点（含未启用）」的一次性入口。
+  - 目标与预设子页的 `Follow redirects` / `Cloudflare check` 开关、Target 下拉里的 E-Hentai / hanime1.me 项在本轮 E2E 未逐项点选（逻辑未改，沿用上轮实现）；release 变体只做安装冒烟，未重跑全量 E2E。
 
 ## 收尾 / UAT 交接信息（2026-12-28，第三阶段 UI 重构后）
 

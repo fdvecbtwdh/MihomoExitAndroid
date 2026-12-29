@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.CheckBox
 import android.widget.TextView
 import androidx.core.view.isVisible
 import com.github.kr328.clash.design.databinding.DesignExitIpBinding
@@ -12,76 +13,61 @@ import com.github.kr328.clash.design.util.applyFrom
 import com.github.kr328.clash.design.util.bindAppBarElevation
 import com.github.kr328.clash.design.util.layoutInflater
 import com.github.kr328.clash.design.util.root
-import com.github.kr328.clash.service.exitip.EXIT_IP_DEFAULT_TIMEOUT_S
-import com.github.kr328.clash.service.exitip.EXIT_IP_DEFAULT_WORKERS
 import com.github.kr328.clash.service.exitip.EXIT_IP_EHENTAI_TARGET
 import com.github.kr328.clash.service.exitip.EXIT_IP_GENERIC_TARGET
 import com.github.kr328.clash.service.exitip.EXIT_IP_HANIME1_TARGET
-import com.github.kr328.clash.service.exitip.EXIT_IP_MAX_TIMEOUT_S
 import com.github.kr328.clash.service.exitip.EXIT_IP_MODE_AUTO
+import com.github.kr328.clash.service.exitip.EXIT_IP_MODE_MANUAL
 import com.github.kr328.clash.service.exitip.EXIT_IP_MODE_OFF
-import com.github.kr328.clash.service.exitip.EXIT_IP_MAX_WORKERS
-import com.github.kr328.clash.service.exitip.EXIT_IP_MIN_TIMEOUT_S
-import com.github.kr328.clash.service.exitip.ExitIpAutoDomainResult
-import com.github.kr328.clash.service.exitip.ExitIpCustomPreset
 import com.github.kr328.clash.service.exitip.ExitIpNodeView
 import com.github.kr328.clash.service.exitip.ExitIpPinDisplayState
 import com.github.kr328.clash.service.exitip.ExitIpPinView
-import com.github.kr328.clash.service.exitip.ExitIpPresetInput
 import com.github.kr328.clash.service.exitip.ExitIpProbeResult
 import com.github.kr328.clash.service.exitip.ExitIpProbeState
 import com.github.kr328.clash.service.exitip.ExitIpProbeTarget
 import com.github.kr328.clash.service.exitip.ExitIpResult
 import com.github.kr328.clash.service.exitip.ExitIpSnapshot
 import com.github.kr328.clash.service.exitip.ExitIpTargetInput
-import com.github.kr328.clash.service.exitip.ExitIpTargetInspectResult
-import com.github.kr328.clash.service.exitip.exitIpJobMatchesNode
 import com.github.kr328.clash.service.exitip.exitIpJson
+import com.github.kr328.clash.service.exitip.exitIpJobMatchesNode
 import com.github.kr328.clash.service.exitip.exitIpPinDisplay
 import com.github.kr328.clash.service.exitip.exitIpPresetToTargetInput
+import com.github.kr328.clash.service.exitip.exitIpTargetToInput
+import com.github.kr328.clash.service.exitip.groupExitIpNodesByHost
 import com.github.kr328.clash.service.exitip.isExitIpResultUsable
-import com.github.kr328.clash.service.exitip.isValidHttpUrl
 import com.github.kr328.clash.service.exitip.summarizeExitIpJob
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.textfield.TextInputEditText
 import kotlinx.coroutines.launch
 import kotlinx.serialization.decodeFromString
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * "Exit IP" page (Settings -> Exit IP): the single, compact page modelled after the Windows client:
+ * node / target pickers, scan, results table, pinned list, auto mode (interval / patrol / scan all),
+ * plus a collapsible enabled-domains list. Target / preset editing lives in ExitIpTargetsActivity.
+ */
 class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
     sealed class Request {
-        data class Scan(
-            val node: String,
-            val target: ExitIpTargetInput?,
-            val timeoutSeconds: Int,
-            val workers: Int
-        ) : Request()
-
+        /** node == null -> scan all enabled domains and auto-pin the lowest-latency IP. */
+        data class Scan(val node: String?) : Request()
         object CancelScan : Request()
         data class Pin(
             val host: String,
             val ip: String,
             val target: ExitIpTargetInput?,
-            val delayMs: Long?
+            val delayMs: Long?,
         ) : Request()
         data class Unpin(val host: String) : Request()
         object UnpinAll : Request()
         object Refresh : Request()
-
-        data class ScanAll(
-            val target: ExitIpTargetInput?,
-            val timeoutSeconds: Int,
-            val workers: Int
-        ) : Request()
         object CancelAutoScan : Request()
-        data class SetAuto(val enabled: Boolean?, val intervalMinutes: Int?) : Request()
-        object PatrolNow : Request()
-        data class SavePreset(val input: ExitIpPresetInput) : Request()
-        data class DeletePreset(val id: String) : Request()
-        data class Inspect(val url: String, val timeoutSeconds: Int) : Request()
+        data class SetMode(val mode: String?, val intervalMinutes: Int?) : Request()
         data class SetTarget(val target: ExitIpTargetInput) : Request()
+        data class SetEnabledHosts(val hosts: List<String>) : Request()
+        object PatrolNow : Request()
+        object OpenTargets : Request()
     }
 
     private val binding = DesignExitIpBinding
@@ -91,19 +77,29 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
         get() = binding.root
 
     private var snapshot: ExitIpSnapshot = ExitIpSnapshot()
-    private var renderedNodeNames: List<String> = emptyList()
-    private var selectedNode: String = ""
+
+    private var updatingModeSpinner = false
     private var updatingNodeSpinner = false
+    private var updatingTargetSpinner = false
+    private var updatingAutoSwitch = false
+
+    private var renderedNodeKeys: List<String> = emptyList()
+    private var renderedNodeLabels: List<String> = emptyList()
+    private var selectedNode: String = ""
+    private var nodeInitialized = false
 
     private var renderedTargetKeys: List<String> = emptyList()
     private var renderedTargetLabels: List<String> = emptyList()
-    private var selectedTargetKey: String = TARGET_EHENTAI
-    private var updatingTargetSpinner = false
-    private var pendingSelectPresetName: String? = null
-    private var targetInitializedFromSnapshot = false
-    private var pendingDeleteToast = false
+    private var selectedTargetKey: String = KEY_GENERIC
 
-    private val timeFormat = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+    private var enabledExpanded = false
+    private var pendingEnabledHosts: List<String>? = null
+    private var renderedHostKeys: List<String> = emptyList()
+    private var renderedHostContent: List<String> = emptyList()
+    private var renderedHostRows: List<Pair<String, CheckBox>> = emptyList()
+    private var updatingHostChecks = false
+
+    private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
 
     init {
         binding.self = this
@@ -112,14 +108,51 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
 
         binding.scrollRoot.bindAppBarElevation(binding.activityBarLayout)
 
+        // Mode
+        binding.modeSpinner.adapter = ArrayAdapter(
+            context, android.R.layout.simple_spinner_item,
+            listOf(
+                context.getString(R.string.exit_ip_mode_manual),
+                context.getString(R.string.exit_ip_mode_auto),
+                context.getString(R.string.exit_ip_mode_off),
+            )
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        binding.modeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (updatingModeSpinner) return
+                val mode = MODE_KEYS.getOrNull(position) ?: return
+                if (mode == snapshot.mode) return
+                requests.trySend(Request.SetMode(mode = mode, intervalMinutes = null))
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {
+                // keep previous selection
+            }
+        }
+
+        // Node
+        binding.nodeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (updatingNodeSpinner) return
+                selectedNode = renderedNodeKeys.getOrNull(position) ?: ""
+                renderJob()
+                renderResults()
+                updateButtons()
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {
+                // keep previous selection
+            }
+        }
+
+        // Target
         binding.targetSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (updatingTargetSpinner) return
                 val key = renderedTargetKeys.getOrNull(position) ?: return
                 if (key == selectedTargetKey) return
                 selectedTargetKey = key
-                applyTargetSelection(key)
-                persistTargetSelection(key)
+                targetInputForKey(key)?.let { requests.trySend(Request.SetTarget(it)) }
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) {
@@ -127,282 +160,94 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
             }
         }
 
-        binding.nodeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (updatingNodeSpinner) return
-                val nodes = orderedNodes(snapshot)
-                selectedNode = nodes.getOrNull(position)?.name ?: ""
-                updateNodeHint()
-                updateButtons()
-                // Results/summary are per scanned node: refresh them immediately on node switch
-                // so the previous node's results are not shown for the newly selected node.
-                renderJob()
-                renderResults()
-            }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) {
-                // keep previous selection
-            }
-        }
-
+        binding.targetManageButton.setOnClickListener { requests.trySend(Request.OpenTargets) }
         binding.scanButton.setOnClickListener { requestScan() }
         binding.cancelButton.setOnClickListener { requests.trySend(Request.CancelScan) }
-        binding.cancelButton.isEnabled = false
+        binding.cancelButton.isVisible = false
         binding.unpinAllButton.setOnClickListener { requests.trySend(Request.UnpinAll) }
-        binding.inspectButton.setOnClickListener { requestInspect() }
-        binding.savePresetButton.setOnClickListener { requestSavePreset() }
-        binding.deletePresetButton.setOnClickListener { requestDeletePreset() }
+        binding.autoScanButton.setOnClickListener { requests.trySend(Request.Scan(node = null)) }
         binding.autoCancelButton.setOnClickListener { requests.trySend(Request.CancelAutoScan) }
-        binding.autoScanButton.setOnClickListener { requestScanAll() }
         binding.patrolNowButton.setOnClickListener {
-            if (snapshot.auto.mode != EXIT_IP_MODE_AUTO) {
-                launch { showToast(R.string.exit_ip_auto_need_enabled, ToastDuration.Short) }
-            } else {
-                requests.trySend(Request.PatrolNow)
+            if (snapshot.mode == EXIT_IP_MODE_AUTO) requests.trySend(Request.PatrolNow)
+        }
+        binding.autoEnabledSwitch.setOnCheckedChangeListener { _, checked ->
+            if (!updatingAutoSwitch) {
+                requests.trySend(Request.SetMode(mode = if (checked) EXIT_IP_MODE_AUTO else EXIT_IP_MODE_MANUAL, intervalMinutes = null))
             }
         }
-
-        binding.timeoutInput.setText(EXIT_IP_DEFAULT_TIMEOUT_S.toString())
-        binding.workersInput.setText(EXIT_IP_DEFAULT_WORKERS.toString())
-        applyTargetSelection(selectedTargetKey)
-    }
-
-    // ---------------------------------------------------------------- target selection / form
-
-    private fun targetKeys(snapshot: ExitIpSnapshot): List<String> =
-        listOf(TARGET_EHENTAI, TARGET_HANIME1, TARGET_GENERIC) +
-            snapshot.presets.map { "p:${it.id}" } +
-            listOf(TARGET_CUSTOM)
-
-    private fun targetLabel(key: String): String = when {
-        key == TARGET_EHENTAI -> context.getString(R.string.exit_ip_target_ehentai)
-        key == TARGET_HANIME1 -> context.getString(R.string.exit_ip_target_hanime1)
-        key == TARGET_GENERIC -> context.getString(R.string.exit_ip_target_generic)
-        key == TARGET_CUSTOM -> context.getString(R.string.exit_ip_target_custom_new)
-        key.startsWith("p:") -> snapshot.presets.firstOrNull { it.id == key.removePrefix("p:") }?.name ?: key
-        else -> key
-    }
-
-    private fun selectedPreset(): ExitIpCustomPreset? {
-        if (!selectedTargetKey.startsWith("p:")) return null
-        val id = selectedTargetKey.removePrefix("p:")
-        return snapshot.presets.firstOrNull { it.id == id }
-    }
-
-    private fun showForm(visible: Boolean) {
-        binding.customTargetContainer.isVisible = visible
-    }
-
-    private fun fillForm(
-        name: String,
-        url: String,
-        ok: String,
-        banned: String,
-        blocked: String,
-        statuses: String,
-        followRedirects: Boolean,
-        cfDetection: Boolean,
-    ) {
-        binding.customNameInput.setText(name)
-        binding.customUrlInput.setText(url)
-        binding.customOkInput.setText(ok)
-        binding.customBannedInput.setText(banned)
-        binding.customBlockedInput.setText(blocked)
-        binding.customStatusesInput.setText(statuses)
-        binding.followRedirectsSwitch.isChecked = followRedirects
-        binding.cfDetectionSwitch.isChecked = cfDetection
-    }
-
-    private fun fillFormFromTarget(target: ExitIpProbeTarget) {
-        fillForm(
-            name = target.name,
-            url = target.url,
-            ok = target.okKeywords.joinToString(", "),
-            banned = target.bannedKeywords.joinToString(", "),
-            blocked = target.blockedKeywords.joinToString(", "),
-            statuses = target.okStatuses.joinToString(", "),
-            followRedirects = target.followRedirects,
-            cfDetection = target.cfChallengeDetection,
-        )
-    }
-
-    private fun fillFormFromPreset(preset: ExitIpCustomPreset) {
-        fillForm(
-            name = preset.name,
-            url = preset.url,
-            ok = preset.okKeywords.joinToString(", "),
-            banned = preset.bannedKeywords.joinToString(", "),
-            blocked = preset.blockedKeywords.joinToString(", "),
-            statuses = preset.okStatuses.joinToString(", "),
-            followRedirects = preset.followRedirects,
-            cfDetection = preset.cfChallengeDetection,
-        )
-    }
-
-    private fun applyTargetSelection(key: String) {
-        binding.deletePresetButton.isVisible = key.startsWith("p:")
-        when {
-            key == TARGET_EHENTAI || key == TARGET_HANIME1 -> {
-                showForm(false)
-            }
-            key == TARGET_GENERIC -> {
-                showForm(true)
-                fillFormFromTarget(EXIT_IP_GENERIC_TARGET)
-            }
-            key.startsWith("p:") -> {
-                val preset = selectedPreset()
-                showForm(true)
-                if (preset != null) fillFormFromPreset(preset)
-            }
-            key == TARGET_CUSTOM -> {
-                showForm(true)
-                fillForm("", "", "", "", "", "", followRedirects = true, cfDetection = true)
-            }
+        binding.intervalSaveButton.setOnClickListener {
+            val raw = binding.intervalInput.text?.toString()?.trim()?.toIntOrNull()
+            val minutes = (raw ?: snapshot.auto.intervalMinutes).coerceIn(1, 60)
+            binding.intervalInput.setText(minutes.toString())
+            requests.trySend(Request.SetMode(mode = null, intervalMinutes = minutes))
         }
-        updateTargetHint(key)
+        binding.intervalInput.setText(snapshot.auto.intervalMinutes.toString())
+
+        // Enabled domains (collapsible)
+        binding.enabledHeader.setOnClickListener {
+            enabledExpanded = !enabledExpanded
+            renderEnabled()
+        }
+        binding.enabledSelectAll.setOnClickListener { setEnabledForAll(true) }
+        binding.enabledSelectNone.setOnClickListener { setEnabledForAll(false) }
+    }
+
+    suspend fun applyResult(json: String): ExitIpSnapshot? {
+        val result = try {
+            exitIpJson.decodeFromString<ExitIpResult>(json)
+        } catch (e: Exception) {
+            pendingEnabledHosts = null
+            showToast(e.message ?: "Invalid response", ToastDuration.Long)
+            return null
+        }
+        if (!result.ok) pendingEnabledHosts = null
+        result.snapshot?.let { render(it) }
+        if (!result.ok) {
+            showToast(result.error.ifBlank { context.getString(R.string.exit_ip_request_failed) }, ToastDuration.Short)
+        }
+        return result.snapshot
+    }
+
+    fun render(next: ExitIpSnapshot) {
+        snapshot = next
+        if (pendingEnabledHosts != null && next.enabledHosts == pendingEnabledHosts) {
+            pendingEnabledHosts = null
+        }
+        renderMode()
+        renderNodes()
+        renderTargets()
+        renderJob()
+        renderResults()
+        renderAuto()
+        renderPins()
+        renderEnabled()
         updateButtons()
     }
 
-    private fun updateTargetHint(key: String) {
-        val text = when {
-            key == TARGET_EHENTAI -> context.getString(R.string.exit_ip_target_hint_ehentai)
-            key == TARGET_HANIME1 -> context.getString(R.string.exit_ip_target_hint_hanime1)
-            key == TARGET_GENERIC -> context.getString(
-                R.string.exit_ip_target_hint_generic,
-                textOf(binding.customUrlInput).ifEmpty { EXIT_IP_GENERIC_TARGET.url }
-            )
-            key.startsWith("p:") -> {
-                val preset = selectedPreset()
-                if (preset != null) context.getString(R.string.exit_ip_target_hint_preset, preset.name, preset.url)
-                else context.getString(R.string.exit_ip_target_hint_custom, textOf(binding.customUrlInput))
-            }
-            else -> context.getString(R.string.exit_ip_target_hint_custom, textOf(binding.customUrlInput))
+    // ---------------------------------------------------------------- mode
+
+    private fun renderMode() {
+        val mode = snapshot.mode
+        val index = MODE_KEYS.indexOf(mode).coerceAtLeast(0)
+        if (binding.modeSpinner.selectedItemPosition != index) {
+            updatingModeSpinner = true
+            binding.modeSpinner.setSelection(index)
+            updatingModeSpinner = false
         }
-        binding.targetHint.text = text
-    }
-
-    private fun selectTargetKey(key: String) {
-        val index = renderedTargetKeys.indexOf(key)
-        if (index < 0) return
-        selectedTargetKey = key
-        updatingTargetSpinner = true
-        binding.targetSpinner.setSelection(index)
-        updatingTargetSpinner = false
-    }
-
-    /** Maps the persisted global target back to a spinner key (builtin / preset / custom). */
-    private fun keyForTarget(target: ExitIpProbeTarget): String {
-        val id = target.id.trim().lowercase()
-        if (id == EXIT_IP_EHENTAI_TARGET.id && target.url == EXIT_IP_EHENTAI_TARGET.url) return TARGET_EHENTAI
-        if (id == EXIT_IP_HANIME1_TARGET.id && target.url == EXIT_IP_HANIME1_TARGET.url) return TARGET_HANIME1
-        if (id == EXIT_IP_GENERIC_TARGET.id) return TARGET_GENERIC
-        val preset = snapshot.presets.firstOrNull { it.url == target.url && it.name == target.name }
-            ?: snapshot.presets.firstOrNull { it.url == target.url }
-        if (preset != null) return "p:${preset.id}"
-        return TARGET_CUSTOM
-    }
-
-    /** First snapshot render: pick the persisted global target in the spinner (and form). */
-    private fun initTargetFromSnapshot() {
-        val target = snapshot.target ?: return
-        val key = keyForTarget(target)
-        selectedTargetKey = key
-        applyTargetSelection(key)
-        when (key) {
-            TARGET_GENERIC -> {
-                // keep the persisted generic values (url / keywords / switches) in the form
-                fillFormFromTarget(target)
-                updateTargetHint(key)
-            }
-            TARGET_CUSTOM -> {
-                fillFormFromTarget(target)
-                binding.deletePresetButton.isVisible = false
-                updateTargetHint(key)
-            }
-            else -> Unit
+        val wanted = snapshot.mode == EXIT_IP_MODE_AUTO
+        if (binding.autoEnabledSwitch.isChecked != wanted) {
+            updatingAutoSwitch = true
+            binding.autoEnabledSwitch.isChecked = wanted
+            updatingAutoSwitch = false
+        }
+        binding.autoEnabledSwitch.isEnabled = snapshot.mode != EXIT_IP_MODE_OFF
+        if (!binding.intervalInput.hasFocus()) {
+            val text = snapshot.auto.intervalMinutes.toString()
+            if (binding.intervalInput.text?.toString() != text) binding.intervalInput.setText(text)
         }
     }
 
-    /** Persist the globally selected target (builtin / saved preset) for the home & settings pages. */
-    private fun persistTargetSelection(key: String) {
-        val input = when (key) {
-            TARGET_EHENTAI -> ExitIpTargetInput(id = EXIT_IP_EHENTAI_TARGET.id, url = EXIT_IP_EHENTAI_TARGET.url)
-            TARGET_HANIME1 -> ExitIpTargetInput(id = EXIT_IP_HANIME1_TARGET.id, url = EXIT_IP_HANIME1_TARGET.url)
-            TARGET_GENERIC -> {
-                // Persist the (possibly edited) generic form values so home/settings agree with the scan target.
-                val url = textOf(binding.customUrlInput).ifEmpty { EXIT_IP_GENERIC_TARGET.url }
-                if (!isValidHttpUrl(url)) {
-                    ExitIpTargetInput(id = EXIT_IP_GENERIC_TARGET.id, url = EXIT_IP_GENERIC_TARGET.url)
-                } else {
-                    ExitIpTargetInput(
-                        id = EXIT_IP_GENERIC_TARGET.id,
-                        name = textOf(binding.customNameInput).ifEmpty { EXIT_IP_GENERIC_TARGET.name },
-                        url = url,
-                        bannedKeywords = splitKeywords(binding.customBannedInput.text?.toString()),
-                        okKeywords = splitKeywords(binding.customOkInput.text?.toString()),
-                        blockedKeywords = splitKeywords(binding.customBlockedInput.text?.toString()),
-                        okStatuses = parseStatuses(binding.customStatusesInput.text?.toString()),
-                        followRedirects = binding.followRedirectsSwitch.isChecked,
-                        cfChallengeDetection = binding.cfDetectionSwitch.isChecked,
-                    )
-                }
-            }
-            else -> selectedPreset()?.let { exitIpPresetToTargetInput(it) } ?: return
-        }
-        requests.trySend(Request.SetTarget(input))
-    }
-
-    /**
-     * Builds the probe target for the current spinner/form state. Returns null (after showing a
-     * toast) when the custom URL is invalid.
-     */
-    private suspend fun buildTargetInput(): ExitIpTargetInput? {
-        return when (selectedTargetKey) {
-            TARGET_EHENTAI -> ExitIpTargetInput(id = EXIT_IP_EHENTAI_TARGET.id, url = EXIT_IP_EHENTAI_TARGET.url)
-            TARGET_HANIME1 -> ExitIpTargetInput(id = EXIT_IP_HANIME1_TARGET.id, url = EXIT_IP_HANIME1_TARGET.url)
-            TARGET_GENERIC -> {
-                val url = textOf(binding.customUrlInput).ifEmpty { EXIT_IP_GENERIC_TARGET.url }
-                if (!isValidHttpUrl(url)) {
-                    showToast(R.string.exit_ip_invalid_url, ToastDuration.Long)
-                    return null
-                }
-                ExitIpTargetInput(
-                    id = EXIT_IP_GENERIC_TARGET.id,
-                    name = textOf(binding.customNameInput).ifEmpty { EXIT_IP_GENERIC_TARGET.name },
-                    url = url,
-                    bannedKeywords = splitKeywords(binding.customBannedInput.text?.toString()),
-                    okKeywords = splitKeywords(binding.customOkInput.text?.toString()),
-                    blockedKeywords = splitKeywords(binding.customBlockedInput.text?.toString()),
-                    okStatuses = parseStatuses(binding.customStatusesInput.text?.toString()),
-                    followRedirects = binding.followRedirectsSwitch.isChecked,
-                    cfChallengeDetection = binding.cfDetectionSwitch.isChecked,
-                )
-            }
-            else -> {
-                val url = textOf(binding.customUrlInput)
-                if (!isValidHttpUrl(url)) {
-                    showToast(R.string.exit_ip_invalid_url, ToastDuration.Long)
-                    return null
-                }
-                val name = textOf(binding.customNameInput).ifEmpty { null }
-                ExitIpTargetInput(
-                    id = "custom",
-                    name = name,
-                    url = url,
-                    bannedKeywords = splitKeywords(binding.customBannedInput.text?.toString()),
-                    okKeywords = splitKeywords(binding.customOkInput.text?.toString()),
-                    blockedKeywords = splitKeywords(binding.customBlockedInput.text?.toString()),
-                    okStatuses = parseStatuses(binding.customStatusesInput.text?.toString()),
-                    followRedirects = binding.followRedirectsSwitch.isChecked,
-                    cfChallengeDetection = binding.cfDetectionSwitch.isChecked,
-                )
-            }
-        }
-    }
-
-    private fun textOf(edit: TextInputEditText): String = edit.text?.toString()?.trim().orEmpty()
-
-    // ---------------------------------------------------------------- node helpers
+    // ---------------------------------------------------------------- node
 
     private fun orderedNodes(snapshot: ExitIpSnapshot): List<ExitIpNodeView> {
         val domain = snapshot.nodes.filter { it.host.isNotEmpty() }
@@ -410,321 +255,162 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
         return domain + plain
     }
 
-    private fun nodeLabel(node: ExitIpNodeView): String {
-        return if (node.host.isEmpty()) {
-            context.getString(R.string.exit_ip_node_item_ip, node.name)
-        } else {
-            node.name
-        }
-    }
-
-    suspend fun applyResult(json: String): ExitIpSnapshot? {
-        val result = try {
-            exitIpJson.decodeFromString<ExitIpResult>(json)
-        } catch (e: Exception) {
-            resetInspectButton()
-            showToast(e.message ?: "Invalid response", ToastDuration.Long)
-            return null
-        }
-        resetInspectButton()
-        result.inspect?.let { applyInspect(it) }
-        result.snapshot?.let { render(it) }
-        if (!result.ok) {
-            showToast(
-                result.error.ifBlank { context.getString(R.string.exit_ip_request_failed) },
-                ToastDuration.Long
-            )
-        }
-        return result.snapshot
-    }
-
-    private fun resetInspectButton() {
-        binding.inspectButton.text = context.getString(R.string.exit_ip_inspect)
-        binding.inspectButton.isEnabled = true
-    }
-
-    // ---------------------------------------------------------------- inspect (quick generate)
-
-    private fun requestInspect() {
-        val url = textOf(binding.quickUrlInput).ifEmpty { textOf(binding.customUrlInput) }
-        if (!isValidHttpUrl(url)) {
-            launch { showToast(R.string.exit_ip_invalid_url, ToastDuration.Long) }
-            return
-        }
-        val timeout = readTimeout()
-        binding.inspectButton.text = context.getString(R.string.exit_ip_inspecting)
-        binding.inspectButton.isEnabled = false
-        requests.trySend(Request.Inspect(url, timeout))
-    }
-
-    private fun applyInspect(result: ExitIpTargetInspectResult) {
-        val lines = ArrayList<String>()
-        if (result.error.isNotBlank()) {
-            lines.add(context.getString(R.string.exit_ip_inspect_failed, result.error))
-        } else {
-            lines.add(
-                context.getString(
-                    R.string.exit_ip_inspect_summary,
-                    result.status?.toString() ?: "-",
-                    result.title.ifBlank { "-" },
-                    result.delayMs ?: 0L,
-                    result.via,
-                )
-            )
-            if (result.title.isNotBlank()) {
-                lines.add(context.getString(R.string.exit_ip_inspect_title_line, result.title))
+    private fun renderNodes() {
+        val nodes = orderedNodes(snapshot)
+        val keys = listOf("") + nodes.map { it.name }
+        val labels = listOf(context.getString(R.string.exit_ip_all)) + nodes.map { it.name }
+        if (keys != renderedNodeKeys || labels != renderedNodeLabels) {
+            renderedNodeKeys = keys
+            renderedNodeLabels = labels
+            updatingNodeSpinner = true
+            binding.nodeSpinner.adapter = ArrayAdapter(
+                context, android.R.layout.simple_spinner_item, labels
+            ).apply {
+                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
             }
-            lines.add(
-                if (result.blocked) context.getString(R.string.exit_ip_inspect_blocked, result.blockedReason)
-                else context.getString(R.string.exit_ip_inspect_not_blocked)
-            )
-            if (result.keywords.isNotEmpty()) {
-                lines.add(context.getString(R.string.exit_ip_inspect_keywords, result.keywords.joinToString(", ")))
+            // First render with nodes: default to the main selector group's node (not "All").
+            val wanted = when {
+                !nodeInitialized && keys.size > 1 && keys.contains(snapshot.defaultNode) -> snapshot.defaultNode
+                keys.contains(selectedNode) -> selectedNode
+                keys.contains(snapshot.defaultNode) -> snapshot.defaultNode
+                else -> ""
             }
-        }
-        binding.inspectResult.text = lines.joinToString("\n")
-        binding.inspectResult.isVisible = true
-
-        val suggested = result.suggested ?: return
-        // Fill the editable form with the suggestion and switch to "custom target" so the user can
-        // review / tweak it before saving it as a preset.
-        selectTargetKey(TARGET_CUSTOM)
-        fillForm(
-            name = suggested.name.orEmpty(),
-            url = suggested.url,
-            ok = suggested.okKeywords.orEmpty().joinToString(", "),
-            banned = suggested.bannedKeywords.orEmpty().joinToString(", "),
-            blocked = suggested.blockedKeywords.orEmpty().joinToString(", "),
-            statuses = suggested.okStatuses.orEmpty().joinToString(", "),
-            followRedirects = suggested.followRedirects != false,
-            cfDetection = suggested.cfChallengeDetection != false,
-        )
-        showForm(true)
-        binding.deletePresetButton.isVisible = false
-        binding.quickUrlInput.setText(suggested.url)
-        updateTargetHint(TARGET_CUSTOM)
-        updateButtons()
-        if (result.error.isBlank()) {
-            launch { showToast(R.string.exit_ip_inspect_filled, ToastDuration.Long) }
+            if (keys.size > 1) nodeInitialized = true
+            binding.nodeSpinner.setSelection(keys.indexOf(wanted).coerceAtLeast(0))
+            selectedNode = wanted
+            updatingNodeSpinner = false
+        } else if (!keys.contains(selectedNode)) {
+            selectedNode = ""
+            updatingNodeSpinner = true
+            binding.nodeSpinner.setSelection(0)
+            updatingNodeSpinner = false
         }
     }
 
-    // ---------------------------------------------------------------- presets
+    // ---------------------------------------------------------------- target
 
-    private fun requestSavePreset() {
-        val name = textOf(binding.customNameInput)
-        if (name.isEmpty()) {
-            launch { showToast(R.string.exit_ip_preset_invalid_name, ToastDuration.Long) }
-            return
-        }
-        val url = textOf(binding.customUrlInput)
-        if (!isValidHttpUrl(url)) {
-            launch { showToast(R.string.exit_ip_invalid_url, ToastDuration.Long) }
-            return
-        }
-        val existing = selectedPreset()
-        pendingSelectPresetName = name
-        requests.trySend(
-            Request.SavePreset(
-                ExitIpPresetInput(
-                    id = existing?.id,
-                    name = name,
-                    url = url,
-                    bannedKeywords = splitKeywords(binding.customBannedInput.text?.toString()),
-                    okKeywords = splitKeywords(binding.customOkInput.text?.toString()),
-                    blockedKeywords = splitKeywords(binding.customBlockedInput.text?.toString()),
-                    okStatuses = parseStatuses(binding.customStatusesInput.text?.toString()),
-                    followRedirects = binding.followRedirectsSwitch.isChecked,
-                    cfChallengeDetection = binding.cfDetectionSwitch.isChecked,
-                )
-            )
-        )
+    private fun keyForTarget(target: ExitIpProbeTarget): String {
+        val id = target.id.trim().lowercase()
+        if (id == EXIT_IP_EHENTAI_TARGET.id && target.url == EXIT_IP_EHENTAI_TARGET.url) return KEY_EHENTAI
+        if (id == EXIT_IP_HANIME1_TARGET.id && target.url == EXIT_IP_HANIME1_TARGET.url) return KEY_HANIME1
+        if (id == EXIT_IP_GENERIC_TARGET.id) return KEY_GENERIC
+        snapshot.presets.firstOrNull { it.url == target.url && it.name == target.name }?.let { return "p:${it.id}" }
+        snapshot.presets.firstOrNull { it.url == target.url }?.let { return "p:${it.id}" }
+        return KEY_CUSTOM
     }
 
-    private fun requestDeletePreset() {
-        val preset = selectedPreset() ?: return
-        pendingDeleteToast = true
-        requests.trySend(Request.DeletePreset(preset.id))
-    }
-
-    // ---------------------------------------------------------------- rendering
-
-    fun render(next: ExitIpSnapshot) {
-        snapshot = next
-
-        renderTargets()
-        renderNodes()
-        renderJob()
-        renderResults()
-        renderAuto()
-        renderPins()
+    private fun targetInputForKey(key: String): ExitIpTargetInput? = when (key) {
+        KEY_EHENTAI -> ExitIpTargetInput(id = EXIT_IP_EHENTAI_TARGET.id, url = EXIT_IP_EHENTAI_TARGET.url)
+        KEY_HANIME1 -> ExitIpTargetInput(id = EXIT_IP_HANIME1_TARGET.id, url = EXIT_IP_HANIME1_TARGET.url)
+        KEY_GENERIC -> ExitIpTargetInput(id = EXIT_IP_GENERIC_TARGET.id, url = EXIT_IP_GENERIC_TARGET.url)
+        else -> snapshot.presets.firstOrNull { key == "p:${it.id}" }?.let { exitIpPresetToTargetInput(it) }
     }
 
     private fun renderTargets() {
-        if (!targetInitializedFromSnapshot) {
-            targetInitializedFromSnapshot = true
-            initTargetFromSnapshot()
+        val effective = snapshot.target ?: EXIT_IP_GENERIC_TARGET
+        val selectedKey = keyForTarget(effective)
+        selectedTargetKey = selectedKey
+        val keys = ArrayList<String>()
+        val labels = ArrayList<String>()
+        keys.add(KEY_EHENTAI); labels.add(context.getString(R.string.exit_ip_target_ehentai))
+        keys.add(KEY_HANIME1); labels.add(context.getString(R.string.exit_ip_target_hanime1))
+        keys.add(KEY_GENERIC); labels.add(context.getString(R.string.exit_ip_target_generic))
+        for (preset in snapshot.presets) {
+            keys.add("p:${preset.id}")
+            labels.add(preset.name)
         }
-        val keys = targetKeys(snapshot)
-        val labels = keys.map { targetLabel(it) }
+        if (selectedKey == KEY_CUSTOM) {
+            keys.add(KEY_CUSTOM)
+            labels.add(if (effective.name.isNotBlank()) effective.name else context.getString(R.string.exit_ip_target_custom))
+        }
         if (keys != renderedTargetKeys || labels != renderedTargetLabels) {
             renderedTargetKeys = keys
             renderedTargetLabels = labels
             updatingTargetSpinner = true
             binding.targetSpinner.adapter = ArrayAdapter(
-                context,
-                android.R.layout.simple_spinner_item,
-                labels
+                context, android.R.layout.simple_spinner_item, labels
             ).apply {
                 setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
             }
-            if (!keys.contains(selectedTargetKey)) {
-                selectedTargetKey = TARGET_EHENTAI
-                applyTargetSelection(selectedTargetKey)
-            }
-            val index = keys.indexOf(selectedTargetKey).coerceAtLeast(0)
-            binding.targetSpinner.setSelection(index)
+            binding.targetSpinner.setSelection(keys.indexOf(selectedKey).coerceAtLeast(0))
             updatingTargetSpinner = false
-        }
-        if (pendingDeleteToast) {
-            pendingDeleteToast = false
-            if (selectedPreset() == null && selectedTargetKey.startsWith("p:")) {
-                launch { showToast(R.string.exit_ip_preset_deleted, ToastDuration.Short) }
-            }
-        }
-        val wantedName = pendingSelectPresetName
-        if (wantedName != null) {
-            val match = snapshot.presets
-                .filter { it.name == wantedName }
-                .maxByOrNull { it.updatedAt }
-                ?: snapshot.presets.maxByOrNull { it.updatedAt }
-            if (match != null) {
-                pendingSelectPresetName = null
-                selectTargetKey("p:${match.id}")
-                fillFormFromPreset(match)
-                showForm(true)
-                binding.deletePresetButton.isVisible = true
-                updateTargetHint(selectedTargetKey)
-                updateButtons()
-                launch { showToast(R.string.exit_ip_preset_saved, ToastDuration.Short) }
+        } else {
+            val at = binding.targetSpinner.selectedItemPosition
+            if (renderedTargetKeys.getOrNull(at) != selectedKey) {
+                updatingTargetSpinner = true
+                binding.targetSpinner.setSelection(keys.indexOf(selectedKey).coerceAtLeast(0))
+                updatingTargetSpinner = false
             }
         }
     }
 
-    private fun renderNodes() {
-        val nodes = orderedNodes(snapshot)
-        val names = nodes.map { it.name }
-        if (names != renderedNodeNames) {
-            renderedNodeNames = names
-            updatingNodeSpinner = true
-            binding.nodeSpinner.adapter = ArrayAdapter(
-                context,
-                android.R.layout.simple_spinner_item,
-                nodes.map { nodeLabel(it) }
-            ).apply {
-                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-            }
-            val wanted = when {
-                names.contains(selectedNode) -> selectedNode
-                names.contains(snapshot.defaultNode) -> snapshot.defaultNode
-                else -> names.firstOrNull() ?: ""
-            }
-            val index = names.indexOf(wanted).coerceAtLeast(0)
-            if (names.isNotEmpty()) binding.nodeSpinner.setSelection(index)
-            selectedNode = names.getOrNull(index) ?: ""
-            updatingNodeSpinner = false
-        } else if (selectedNode.isEmpty() && nodes.isNotEmpty()) {
-            val wanted = if (names.contains(snapshot.defaultNode)) snapshot.defaultNode else names.first()
-            selectedNode = wanted
-            updatingNodeSpinner = true
-            binding.nodeSpinner.setSelection(names.indexOf(wanted).coerceAtLeast(0))
-            updatingNodeSpinner = false
-        }
-        updateNodeHint()
-        updateButtons()
-    }
-
-    private fun updateNodeHint() {
-        val node = snapshot.nodes.firstOrNull { it.name == selectedNode }
-        binding.nodeHint.text = when {
-            node == null -> ""
-            node.host.isEmpty() -> context.getString(R.string.exit_ip_node_hint_ip, node.server.ifEmpty { "?" })
-            else -> context.getString(R.string.exit_ip_node_hint_domain, node.host)
-        }
-    }
+    // ---------------------------------------------------------------- scan / results
 
     private fun scanning(): Boolean = snapshot.job.state == "running"
 
     private fun autoScanning(): Boolean = snapshot.autoJob.state == "running"
 
-    private fun updatingButtons() {
+    private fun requestScan() {
+        if (selectedNode.isEmpty()) {
+            requests.trySend(Request.Scan(node = null))
+        } else {
+            requests.trySend(Request.Scan(node = selectedNode))
+        }
+    }
+
+    private fun updateButtons() {
         val scanning = scanning()
         val autoScanning = autoScanning()
         val patrol = snapshot.patrol.running
-        binding.scanButton.isEnabled = !scanning && !autoScanning && !patrol && selectedNode.isNotEmpty()
+        val busy = scanning || autoScanning || patrol
+        binding.scanButton.isEnabled = !busy && snapshot.mode != EXIT_IP_MODE_OFF
         binding.cancelButton.isVisible = scanning
         binding.cancelButton.isEnabled = scanning
-        binding.unpinAllButton.isEnabled = !scanning && !autoScanning && !patrol && snapshot.pins.isNotEmpty()
-        val mode = snapshot.auto.mode
-        binding.autoScanButton.isEnabled = mode != EXIT_IP_MODE_OFF && !scanning && !autoScanning && !patrol &&
-            snapshot.nodes.any { it.host.isNotEmpty() }
+        binding.unpinAllButton.isVisible = snapshot.pins.isNotEmpty()
+        binding.unpinAllButton.isEnabled = !busy && snapshot.pins.isNotEmpty()
+        binding.autoScanButton.isEnabled = snapshot.mode != EXIT_IP_MODE_OFF && !busy
         binding.autoCancelButton.isVisible = autoScanning
         binding.autoCancelButton.isEnabled = autoScanning
-        binding.patrolNowButton.isEnabled = mode == EXIT_IP_MODE_AUTO && !scanning && !autoScanning && !patrol
+        binding.patrolNowButton.isEnabled = snapshot.mode == EXIT_IP_MODE_AUTO && !busy
+        binding.intervalSaveButton.isEnabled = !autoScanning
     }
-
-    private fun updateButtons() = updatingButtons()
 
     private fun renderJob() {
         val job = snapshot.job
         val scanning = job.state == "running"
-        val matches = exitIpJobMatchesNode(job, selectedNode)
+        val matches = job.state != "idle" && exitIpJobMatchesNode(job, selectedNode)
         binding.jobStatus.text = when {
             scanning && job.total == 0 -> context.getString(R.string.exit_ip_scanning_pool)
             scanning -> context.getString(R.string.exit_ip_scanning, job.done, job.total)
-            // The last scan belongs to another node: hide its summary so switching nodes never
-            // looks like the stale results/summary describe the newly selected node.
-            !matches -> ""
-            job.state == "error" -> context.getString(R.string.exit_ip_scan_error, job.error)
-            job.state == "done" && job.cancelled -> {
+            job.state == "error" && (matches || selectedNode.isEmpty()) ->
+                context.getString(R.string.exit_ip_scan_error, job.error)
+            job.state == "done" && job.cancelled && matches -> context.getString(R.string.exit_ip_cancelled)
+            job.state == "done" && matches -> {
                 val s = summarizeExitIpJob(job)
-                context.getString(R.string.exit_ip_cancelled, s.ok, s.banned, s.blocked, s.timeout, s.failed)
-            }
-            job.state == "done" -> {
-                val s = summarizeExitIpJob(job)
-                context.getString(R.string.exit_ip_done, s.ok, s.banned, s.blocked, s.timeout, s.failed)
+                context.getString(R.string.exit_ip_scan_done, s.ok, s.banned, s.blocked, s.timeout, s.failed)
             }
             else -> ""
         }
     }
 
-    private fun stateLabel(state: ExitIpProbeState): String = when (state) {
-        ExitIpProbeState.Pending -> context.getString(R.string.exit_ip_state_pending)
-        ExitIpProbeState.Ok -> context.getString(R.string.exit_ip_state_ok)
-        ExitIpProbeState.Banned -> context.getString(R.string.exit_ip_state_banned)
-        ExitIpProbeState.Blocked -> context.getString(R.string.exit_ip_state_blocked)
-        ExitIpProbeState.Timeout -> context.getString(R.string.exit_ip_state_timeout)
-        ExitIpProbeState.Failed -> context.getString(R.string.exit_ip_state_failed)
-    }
+    private fun stateLabel(state: ExitIpProbeState): String = context.getString(
+        when (state) {
+            ExitIpProbeState.Pending -> R.string.exit_ip_state_pending
+            ExitIpProbeState.Ok -> R.string.exit_ip_state_ok
+            ExitIpProbeState.Banned -> R.string.exit_ip_state_banned
+            ExitIpProbeState.Blocked -> R.string.exit_ip_state_blocked
+            ExitIpProbeState.Timeout -> R.string.exit_ip_state_timeout
+            ExitIpProbeState.Failed -> R.string.exit_ip_state_failed
+        }
+    )
 
     private fun renderResults() {
         val job = snapshot.job
-        val scanning = job.state == "running"
-        val matches = exitIpJobMatchesNode(job, selectedNode)
+        val matches = job.state != "idle" && exitIpJobMatchesNode(job, selectedNode)
         binding.resultsContainer.removeAllViews()
-        if (!matches) {
-            // Results are per scanned node: hide stale rows (and their PIN buttons) after the
-            // node dropdown changes, until the selected node is scanned.
-            binding.resultsEmpty.isVisible = true
-            binding.resultsEmpty.setText(
-                if (job.pool.isNotEmpty()) R.string.exit_ip_results_other_node else R.string.exit_ip_no_results
-            )
-            return
-        }
-        binding.resultsEmpty.isVisible = job.pool.isEmpty()
-        binding.resultsEmpty.setText(R.string.exit_ip_no_results)
+        binding.resultsEmpty.isVisible = !matches || job.pool.isEmpty()
+        if (!matches) return
         val pinned = snapshot.pins.map { it.host to it.ip }.toSet()
-
         for (ip in job.pool) {
             val row = context.layoutInflater.inflate(R.layout.item_exit_ip_result, binding.resultsContainer, false)
             val result = job.results[ip]
@@ -746,8 +432,6 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
                 val parts = ArrayList<String>()
                 parts.add(stateLabel(result.state))
                 result.delayMs?.let { parts.add(context.getString(R.string.exit_ip_delay_ms, it)) }
-                if (result.error.isNotBlank()) parts.add(result.error)
-                if (result.detail.isNotBlank()) parts.add(result.detail)
                 stateView.text = parts.joinToString(" · ")
 
                 val isPinned = job.host.isNotEmpty() && pinned.contains(job.host to ip)
@@ -756,7 +440,7 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
                     pinButton.isEnabled = false
                 } else {
                     pinButton.setText(R.string.exit_ip_pin)
-                    pinButton.isEnabled = !scanning && job.host.isNotEmpty()
+                    pinButton.isEnabled = !isIpJobRunning() && job.host.isNotEmpty()
                     pinButton.setOnClickListener {
                         if (job.host.isNotEmpty()) {
                             requests.trySend(Request.Pin(job.host, ip, job.target.toTargetInput(), result.delayMs))
@@ -768,195 +452,75 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
         }
     }
 
+    private fun isIpJobRunning(): Boolean = scanning() || autoScanning() || snapshot.patrol.running
+
+    // ---------------------------------------------------------------- auto
+
     private fun renderAuto() {
-        val auto = snapshot.auto
-        val patrol = snapshot.patrol
+        val mode = snapshot.mode
         val job = snapshot.autoJob
-        val running = job.state == "running"
-        val mode = auto.mode
-
-        binding.autoModeInfo.text = context.getString(R.string.exit_ip_auto_mode_info, modeLabel(mode))
-
-        binding.autoStatus.text = when {
-            running -> context.getString(
-                R.string.exit_ip_auto_status_running,
-                job.done,
-                job.total,
-                job.currentHost.ifBlank { "" }
-            ).trim()
-            job.state == "done" && job.cancelled -> context.getString(
-                R.string.exit_ip_auto_status_cancelled, job.done, job.total
+        val scanningAuto = job.state == "running"
+        val lines = ArrayList<String>()
+        when {
+            scanningAuto -> lines.add(context.getString(R.string.exit_ip_scanning, job.done, job.total))
+            job.state == "done" && job.cancelled -> lines.add(context.getString(R.string.exit_ip_cancelled))
+            job.state == "done" -> lines.add(
+                context.getString(R.string.exit_ip_auto_done, job.done, job.total, job.pinnedCount)
             )
-            job.state == "done" -> context.getString(
-                R.string.exit_ip_auto_status_done, job.done, job.total, job.pinnedCount
-            )
-            job.state == "error" -> context.getString(R.string.exit_ip_auto_status_error, job.error)
-            else -> ""
+            job.state == "error" -> lines.add(context.getString(R.string.exit_ip_scan_error, job.error))
         }
-
-        binding.patrolStatus.text = when {
-            mode == EXIT_IP_MODE_OFF -> context.getString(R.string.exit_ip_mode_hint_off)
-            mode != EXIT_IP_MODE_AUTO -> context.getString(R.string.exit_ip_auto_idle)
-            else -> {
-                val parts = ArrayList<String>()
-                if (patrol.running) parts.add(context.getString(R.string.exit_ip_patrol_running))
-                val last = auto.lastRunAt
-                val lastTime = if (last > 0) timeFormat.format(Date(last)) else context.getString(R.string.exit_ip_patrol_never)
-                parts.add(context.getString(R.string.exit_ip_patrol_last, lastTime, auto.lastResult.ifBlank { "-" }))
-                parts.add(
-                    context.getString(
-                        R.string.exit_ip_patrol_next,
-                        if (patrol.nextRunAt > 0) timeFormat.format(Date(patrol.nextRunAt))
-                        else context.getString(R.string.exit_ip_patrol_waiting)
-                    )
-                )
-                parts.joinToString("\n")
+        if (mode == EXIT_IP_MODE_AUTO) {
+            val parts = ArrayList<String>()
+            if (snapshot.patrol.running) parts.add(context.getString(R.string.exit_ip_patrol_running))
+            if (snapshot.auto.lastRunAt > 0) {
+                parts.add(context.getString(R.string.exit_ip_last, timeFormat.format(Date(snapshot.auto.lastRunAt))))
             }
-        }
-
-        binding.autoResultsContainer.removeAllViews()
-        binding.autoResultsEmpty.isVisible = job.domains.isEmpty()
-        for (domain in job.domains) {
-            val row = context.layoutInflater.inflate(R.layout.item_exit_ip_auto_domain, binding.autoResultsContainer, false)
-            row.findViewById<TextView>(R.id.auto_domain_host).text = domain.host
-            row.findViewById<TextView>(R.id.auto_domain_nodes).text =
-                context.getString(R.string.exit_ip_auto_domain_nodes, domain.nodes.joinToString(", "))
-            row.findViewById<TextView>(R.id.auto_domain_state).text = autoDomainStateText(domain)
-            val summary = autoDomainSummaryText(domain)
-            val bestView = row.findViewById<TextView>(R.id.auto_domain_best)
-            bestView.text = summary
-            bestView.isVisible = summary.isNotBlank()
-            binding.autoResultsContainer.addView(row)
-        }
-        updateButtons()
-    }
-
-    private fun autoDomainStateText(domain: ExitIpAutoDomainResult): String = when (domain.state) {
-        "pending" -> context.getString(R.string.exit_ip_auto_domain_pending)
-        "scanning" -> context.getString(R.string.exit_ip_auto_domain_scanning)
-        "probing" -> context.getString(R.string.exit_ip_auto_domain_probing, domain.done, domain.total)
-        "skipped" -> context.getString(R.string.exit_ip_auto_domain_manual_skipped, domain.bestIp.ifBlank { "-" })
-        "error" -> context.getString(R.string.exit_ip_auto_domain_error, domain.error)
-        "done" -> when {
-            domain.source == "manual" -> context.getString(R.string.exit_ip_auto_domain_manual, domain.bestIp)
-            domain.pinned -> context.getString(
-                R.string.exit_ip_auto_domain_pinned, domain.bestIp, domain.bestDelayMs ?: 0L
-            )
-            domain.error.isNotBlank() -> context.getString(R.string.exit_ip_auto_domain_error, domain.error)
-            else -> context.getString(R.string.exit_ip_auto_domain_no_usable)
-        }
-        else -> domain.message
-    }
-
-    private fun autoDomainSummaryText(domain: ExitIpAutoDomainResult): String {
-        if (domain.results.isEmpty()) return ""
-        var ok = 0
-        var banned = 0
-        var blocked = 0
-        var timeout = 0
-        var failed = 0
-        var usable = 0
-        for (r in domain.results.values) {
-            when (r.state) {
-                ExitIpProbeState.Ok -> ok++
-                ExitIpProbeState.Banned -> banned++
-                ExitIpProbeState.Blocked -> blocked++
-                ExitIpProbeState.Timeout -> timeout++
-                ExitIpProbeState.Failed -> failed++
-                ExitIpProbeState.Pending -> Unit
+            if (snapshot.patrol.nextRunAt > 0) {
+                parts.add(context.getString(R.string.exit_ip_next, timeFormat.format(Date(snapshot.patrol.nextRunAt))))
             }
-            if (isExitIpResultUsable(r)) usable++
+            if (parts.isNotEmpty()) lines.add(parts.joinToString(" · "))
         }
-        return context.getString(R.string.exit_ip_auto_domain_summary, ok, usable, banned, blocked, timeout, failed)
+        binding.autoStatus.text = lines.joinToString("\n")
     }
 
-    private fun pinStatusText(pin: ExitIpPinView): String {
-        val status = when (exitIpPinDisplay(pin.active, snapshot.kernelLoaded)) {
-            ExitIpPinDisplayState.Active -> context.getString(R.string.exit_ip_pin_active, pin.egressIp)
-            ExitIpPinDisplayState.Inactive -> if (pin.egressIp.isNotEmpty()) {
-                context.getString(R.string.exit_ip_pin_inactive, pin.egressIp)
-            } else {
-                context.getString(R.string.exit_ip_pin_inactive_failed)
+    // ---------------------------------------------------------------- pins
+
+    private fun shortHost(host: String): String = host.substringBefore('.')
+
+    private fun pinStatusShort(pin: ExitIpPinView): String = context.getString(
+        when {
+            !pin.enabled -> R.string.exit_ip_pin_disabled
+            pin.status == "no-usable" -> R.string.exit_ip_pin_no_usable
+            else -> when (exitIpPinDisplay(pin.active, snapshot.kernelLoaded)) {
+                ExitIpPinDisplayState.Active -> R.string.exit_ip_pin_active
+                ExitIpPinDisplayState.Inactive -> R.string.exit_ip_pin_inactive
+                ExitIpPinDisplayState.Unverified -> R.string.exit_ip_pin_unverified
+                ExitIpPinDisplayState.UnverifiedKernelStopped -> R.string.exit_ip_pin_unverified_stopped
             }
-            ExitIpPinDisplayState.Unverified -> context.getString(R.string.exit_ip_pin_unverified)
-            ExitIpPinDisplayState.UnverifiedKernelStopped ->
-                context.getString(R.string.exit_ip_pin_unverified_stopped)
-        }
-        val usedBy = if (pin.usedBy.isNotEmpty()) {
-            context.getString(R.string.exit_ip_pin_used_by, pin.usedBy.joinToString(", "))
-        } else {
-            null
-        }
-        return listOfNotNull(status, usedBy).joinToString(" · ")
-    }
-
-    private fun modeLabel(mode: String): String = context.getString(
-        when (mode) {
-            EXIT_IP_MODE_AUTO -> R.string.exit_ip_mode_auto
-            EXIT_IP_MODE_OFF -> R.string.exit_ip_mode_off
-            else -> R.string.exit_ip_mode_manual
         }
     )
 
-    private fun pinMetaText(pin: ExitIpPinView): String {
+    private fun pinMetaShort(pin: ExitIpPinView): String {
         val parts = ArrayList<String>()
-        if (!pin.enabled) parts.add(context.getString(R.string.exit_ip_pin_meta_disabled))
         parts.add(
-            context.getString(
-                R.string.exit_ip_pin_meta_source,
-                context.getString(if (pin.source == "auto") R.string.exit_ip_pin_source_auto else R.string.exit_ip_pin_source_manual)
-            )
+            context.getString(if (pin.source == "auto") R.string.exit_ip_source_auto else R.string.exit_ip_source_manual)
         )
-        if (pin.targetName.isNotBlank()) {
-            parts.add(context.getString(R.string.exit_ip_pin_meta_target, pin.targetName))
-        }
-        pin.delayMs?.let { parts.add(context.getString(R.string.exit_ip_pin_meta_delay, it)) }
-        if (pin.lastCheckAt > 0) {
-            val detail = if (pin.lastCheckDetail.isNotBlank()) " (${pin.lastCheckDetail})" else ""
-            parts.add(
-                context.getString(
-                    R.string.exit_ip_pin_meta_last_check,
-                    timeFormat.format(Date(pin.lastCheckAt)),
-                    detail
-                )
-            )
-        }
-        if (pin.status == "no-usable") {
-            parts.add(context.getString(R.string.exit_ip_pin_meta_no_usable))
-        }
-        if (pin.status == "error" && pin.lastError.isNotBlank()) {
-            parts.add(context.getString(R.string.exit_ip_pin_meta_error, pin.lastError))
-        }
-        if (pin.lastSwitchAt > 0 && pin.lastSwitchFrom.isNotBlank()) {
-            parts.add(
-                context.getString(
-                    R.string.exit_ip_pin_meta_switched,
-                    pin.lastSwitchFrom,
-                    pin.ip,
-                    pin.lastSwitchReason.ifBlank { "-" }
-                )
-            )
-        }
-        if (pin.candidateCount > 0) {
-            parts.add(context.getString(R.string.exit_ip_pin_meta_candidates, pin.candidateCount))
-        }
+        pin.delayMs?.let { parts.add(context.getString(R.string.exit_ip_delay_ms, it)) }
+        if (pin.lastCheckAt > 0) parts.add(timeFormat.format(Date(pin.lastCheckAt)))
         return parts.joinToString(" · ")
     }
 
     private fun renderPins() {
         val pins = snapshot.pins
-        val busy = scanning() || autoScanning() || snapshot.patrol.running
+        val busy = isIpJobRunning()
         binding.pinsEmpty.isVisible = pins.isEmpty()
-        binding.unpinAllButton.isVisible = pins.isNotEmpty()
-        binding.unpinAllButton.isEnabled = !busy && pins.isNotEmpty()
         binding.pinsContainer.removeAllViews()
-
         for (pin in pins) {
             val row = context.layoutInflater.inflate(R.layout.item_exit_ip_pin, binding.pinsContainer, false)
-            row.findViewById<TextView>(R.id.pin_host).text = pin.host
             row.findViewById<TextView>(R.id.pin_ip).text = pin.ip
-            row.findViewById<TextView>(R.id.pin_status).text = pinStatusText(pin)
-            row.findViewById<TextView>(R.id.pin_meta).text = pinMetaText(pin)
+            row.findViewById<TextView>(R.id.pin_host).text = shortHost(pin.host)
+            row.findViewById<TextView>(R.id.pin_status).text = pinStatusShort(pin)
+            row.findViewById<TextView>(R.id.pin_meta).text = pinMetaShort(pin)
             val unpinButton = row.findViewById<MaterialButton>(R.id.pin_unpin_button)
             unpinButton.isEnabled = !busy
             unpinButton.setOnClickListener { requests.trySend(Request.Unpin(pin.host)) }
@@ -964,76 +528,90 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
         }
     }
 
-    // ---------------------------------------------------------------- request builders
+    // ---------------------------------------------------------------- enabled domains (collapsible)
 
-    private fun readTimeout(): Int =
-        binding.timeoutInput.text?.toString()?.trim()?.toIntOrNull()
-            ?.coerceIn(EXIT_IP_MIN_TIMEOUT_S, EXIT_IP_MAX_TIMEOUT_S) ?: EXIT_IP_DEFAULT_TIMEOUT_S
+    private fun configHosts(): List<Pair<String, List<String>>> = groupExitIpNodesByHost(snapshot.nodes)
 
-    private fun readWorkers(): Int =
-        binding.workersInput.text?.toString()?.trim()?.toIntOrNull()
-            ?.coerceIn(1, EXIT_IP_MAX_WORKERS) ?: EXIT_IP_DEFAULT_WORKERS
+    private fun currentEnabledHosts(): List<String> = pendingEnabledHosts ?: snapshot.enabledHosts
 
-    private fun requestScan() {
-        val node = selectedNode
-        if (node.isEmpty()) return
-        val timeout = readTimeout()
-        val workers = readWorkers()
-        binding.timeoutInput.setText(timeout.toString())
-        binding.workersInput.setText(workers.toString())
-        launch {
-            val target = buildTargetInput() ?: return@launch
-            updateTargetHint(selectedTargetKey)
-            // The generic target form is editable: persist the values actually used for the scan.
-            if (selectedTargetKey == TARGET_GENERIC) requests.trySend(Request.SetTarget(target))
-            requests.trySend(Request.Scan(node, target, timeout, workers))
+    private fun renderEnabled() {
+        val all = configHosts()
+        val enabledSet = currentEnabledHosts().toSet()
+        val enabledInConfig = all.count { it.first in enabledSet }
+        binding.enabledTitle.text = context.getString(R.string.exit_ip_enabled_hosts, enabledInConfig, all.size)
+        binding.enabledArrow.text = if (enabledExpanded) "▾" else "▸"
+        binding.enabledContainer.isVisible = enabledExpanded
+        if (!enabledExpanded) return
+
+        val content = all.map { (host, names) ->
+            val title = if (names.size > 1) names.joinToString(", ") else names.firstOrNull().orEmpty().ifEmpty { host }
+            val pin = snapshot.pins.firstOrNull { it.host == host }
+            val subtitle = if (pin != null) "$host · ${pin.ip}" else host
+            "$title\u0000$subtitle"
         }
-    }
-
-    private fun requestScanAll() {
-        val timeout = readTimeout()
-        val workers = readWorkers()
-        binding.timeoutInput.setText(timeout.toString())
-        binding.workersInput.setText(workers.toString())
-        launch {
-            val target = buildTargetInput() ?: return@launch
-            updateTargetHint(selectedTargetKey)
-            if (selectedTargetKey == TARGET_GENERIC) requests.trySend(Request.SetTarget(target))
-            requests.trySend(Request.ScanAll(target, timeout, workers))
+        val keys = all.map { it.first }
+        if (keys == renderedHostKeys && content == renderedHostContent) {
+            updatingHostChecks = true
+            for ((host, check) in renderedHostRows) {
+                val wanted = host in enabledSet
+                if (check.isChecked != wanted) check.isChecked = wanted
+            }
+            updatingHostChecks = false
+            return
         }
+        renderedHostKeys = keys
+        renderedHostContent = content
+        binding.enabledList.removeAllViews()
+        binding.enabledEmpty.isVisible = all.isEmpty()
+        val rows = ArrayList<Pair<String, CheckBox>>()
+        for (index in all.indices) {
+            val host = all[index].first
+            val text = content[index]
+            val row = context.layoutInflater.inflate(R.layout.item_exit_ip_setting_host, binding.enabledList, false)
+            val check = row.findViewById<CheckBox>(R.id.host_check)
+            row.findViewById<TextView>(R.id.host_title).text = text.substringBefore('\u0000')
+            row.findViewById<TextView>(R.id.host_subtitle).text = text.substringAfter('\u0000')
+            updatingHostChecks = true
+            check.isChecked = host in enabledSet
+            updatingHostChecks = false
+            check.setOnCheckedChangeListener { _, checked ->
+                if (!updatingHostChecks) onHostToggled(host, checked)
+            }
+            row.setOnClickListener { check.toggle() }
+            binding.enabledList.addView(row)
+            rows.add(host to check)
+        }
+        renderedHostRows = rows
     }
 
-    private fun splitKeywords(text: String?): List<String> {
-        return text.orEmpty()
-            .split(',', '，', '\n')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
+    private fun submitEnabledHosts(next: List<String>) {
+        if (next == currentEnabledHosts()) return
+        pendingEnabledHosts = next
+        renderEnabled()
+        requests.trySend(Request.SetEnabledHosts(next))
     }
 
-    private fun parseStatuses(text: String?): List<Int> {
-        return text.orEmpty()
-            .split(',', '，', ' ', '\n', ';')
-            .mapNotNull { it.trim().toIntOrNull() }
-            .filter { it in 100..599 }
-            .distinct()
+    private fun onHostToggled(host: String, checked: Boolean) {
+        val next = LinkedHashSet(currentEnabledHosts())
+        if (checked) next.add(host) else next.remove(host)
+        submitEnabledHosts(next.toList())
     }
 
-    private fun ExitIpProbeTarget.toTargetInput(): ExitIpTargetInput = ExitIpTargetInput(
-        id = if (id == EXIT_IP_EHENTAI_TARGET.id || id == EXIT_IP_HANIME1_TARGET.id || id == EXIT_IP_GENERIC_TARGET.id) id else "custom",
-        name = name,
-        url = url,
-        bannedKeywords = bannedKeywords,
-        okKeywords = okKeywords,
-        blockedKeywords = blockedKeywords,
-        okStatuses = okStatuses,
-        followRedirects = followRedirects,
-        cfChallengeDetection = cfChallengeDetection,
-    )
+    private fun setEnabledForAll(enabled: Boolean) {
+        val hosts = configHosts().map { it.first }
+        if (hosts.isEmpty()) return
+        val next = LinkedHashSet(currentEnabledHosts())
+        if (enabled) next.addAll(hosts) else next.removeAll(hosts.toSet())
+        submitEnabledHosts(next.toList())
+    }
+
+    private fun ExitIpProbeTarget.toTargetInput(): ExitIpTargetInput = exitIpTargetToInput(this)
 
     companion object {
-        private const val TARGET_EHENTAI = "b:e-hentai"
-        private const val TARGET_HANIME1 = "b:hanime1"
-        private const val TARGET_GENERIC = "b:generic"
-        private const val TARGET_CUSTOM = "c:new"
+        private const val KEY_EHENTAI = "b:e-hentai"
+        private const val KEY_HANIME1 = "b:hanime1"
+        private const val KEY_GENERIC = "b:generic"
+        private const val KEY_CUSTOM = "c:current"
+        private val MODE_KEYS = listOf(EXIT_IP_MODE_MANUAL, EXIT_IP_MODE_AUTO, EXIT_IP_MODE_OFF)
     }
 }

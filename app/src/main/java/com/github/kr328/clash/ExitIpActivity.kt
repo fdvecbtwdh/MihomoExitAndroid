@@ -1,15 +1,15 @@
 package com.github.kr328.clash
 
+import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.common.util.ticker
 import com.github.kr328.clash.design.ExitIpDesign
 import com.github.kr328.clash.design.util.showExceptionToast
+import com.github.kr328.clash.service.exitip.EXIT_IP_MODE_AUTO
 import com.github.kr328.clash.service.exitip.ExitIpAutoScanRequest
-import com.github.kr328.clash.service.exitip.ExitIpInspectRequest
 import com.github.kr328.clash.service.exitip.ExitIpPinRequest
-import com.github.kr328.clash.service.exitip.ExitIpPresetDeleteRequest
-import com.github.kr328.clash.service.exitip.ExitIpPresetInput
 import com.github.kr328.clash.service.exitip.ExitIpScanRequest
-import com.github.kr328.clash.service.exitip.ExitIpSetAutoRequest
+import com.github.kr328.clash.service.exitip.ExitIpSetEnabledHostsRequest
+import com.github.kr328.clash.service.exitip.ExitIpSetModeRequest
 import com.github.kr328.clash.service.exitip.ExitIpSetTargetRequest
 import com.github.kr328.clash.service.exitip.ExitIpSnapshot
 import com.github.kr328.clash.service.exitip.ExitIpUnpinRequest
@@ -18,22 +18,25 @@ import com.github.kr328.clash.util.withClash
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.selects.select
 
+/** Settings -> Exit IP: single compact page (scan / results / pins / auto / enabled domains). */
 class ExitIpActivity : BaseActivity<ExitIpDesign>() {
     private var busy: Boolean = false
-    private var autoEnabled: Boolean = false
+    private var autoMode: Boolean = false
 
     private fun isBusySnapshot(snapshot: ExitIpSnapshot): Boolean =
         snapshot.job.state == "running" ||
             snapshot.autoJob.state == "running" ||
             snapshot.patrol.running
 
+    private fun trackSnapshot(snapshot: ExitIpSnapshot?) {
+        if (snapshot == null) return
+        busy = isBusySnapshot(snapshot)
+        autoMode = snapshot.mode == EXIT_IP_MODE_AUTO
+    }
+
     private suspend fun refresh(design: ExitIpDesign) {
         try {
-            val snapshot = design.applyResult(withClash { exitIpSnapshot() })
-            if (snapshot != null) {
-                busy = isBusySnapshot(snapshot)
-                autoEnabled = snapshot.auto.enabled
-            }
+            trackSnapshot(design.applyResult(withClash { exitIpSnapshot() }))
         } catch (e: Exception) {
             design.showExceptionToast(e)
         }
@@ -44,7 +47,7 @@ class ExitIpActivity : BaseActivity<ExitIpDesign>() {
 
         setContentDesign(design)
 
-        val tick = ticker(500)
+        val tick = ticker(1000)
         var tickCount = 0L
 
         refresh(design)
@@ -64,24 +67,32 @@ class ExitIpActivity : BaseActivity<ExitIpDesign>() {
                 }
                 tick.onReceive {
                     tickCount++
-                    // While busy refresh twice a second; with auto mode on also poll every 3 s so
-                    // timer-driven patrol rounds and switches show up without any user action.
-                    if (busy || (autoEnabled && tickCount % 6 == 0L)) refresh(design)
+                    // Poll twice a second while scanning / patrolling, and every 3 s in Auto mode so
+                    // timer-driven patrol results show up without any interaction.
+                    if (busy && tickCount % 2 == 0L) {
+                        refresh(design)
+                    } else if (autoMode && tickCount % 3 == 0L) {
+                        refresh(design)
+                    }
                 }
                 design.requests.onReceive { request ->
                     try {
-                        val json: String = when (request) {
+                        val json: String? = when (request) {
                             is ExitIpDesign.Request.Scan -> {
-                                val payload = exitIpJson.encodeToString(
-                                    ExitIpScanRequest.serializer(),
-                                    ExitIpScanRequest(
-                                        node = request.node,
-                                        target = request.target,
-                                        timeoutSeconds = request.timeoutSeconds,
-                                        workers = request.workers,
+                                val node = request.node
+                                if (node == null) {
+                                    val payload = exitIpJson.encodeToString(
+                                        ExitIpAutoScanRequest.serializer(),
+                                        ExitIpAutoScanRequest()
                                     )
-                                )
-                                withClash { exitIpScan(payload) }
+                                    withClash { exitIpScanAll(payload) }
+                                } else {
+                                    val payload = exitIpJson.encodeToString(
+                                        ExitIpScanRequest.serializer(),
+                                        ExitIpScanRequest(node = node)
+                                    )
+                                    withClash { exitIpScan(payload) }
+                                }
                             }
                             ExitIpDesign.Request.CancelScan ->
                                 withClash { exitIpCancelScan() }
@@ -113,51 +124,17 @@ class ExitIpActivity : BaseActivity<ExitIpDesign>() {
                             }
                             ExitIpDesign.Request.Refresh ->
                                 withClash { exitIpSnapshot() }
-                            is ExitIpDesign.Request.ScanAll -> {
-                                val payload = exitIpJson.encodeToString(
-                                    ExitIpAutoScanRequest.serializer(),
-                                    ExitIpAutoScanRequest(
-                                        target = request.target,
-                                        timeoutSeconds = request.timeoutSeconds,
-                                        workers = request.workers,
-                                    )
-                                )
-                                withClash { exitIpScanAll(payload) }
-                            }
                             ExitIpDesign.Request.CancelAutoScan ->
                                 withClash { exitIpCancelAutoScan() }
-                            is ExitIpDesign.Request.SetAuto -> {
+                            is ExitIpDesign.Request.SetMode -> {
                                 val payload = exitIpJson.encodeToString(
-                                    ExitIpSetAutoRequest.serializer(),
-                                    ExitIpSetAutoRequest(
-                                        enabled = request.enabled,
+                                    ExitIpSetModeRequest.serializer(),
+                                    ExitIpSetModeRequest(
+                                        mode = request.mode,
                                         intervalMinutes = request.intervalMinutes,
                                     )
                                 )
-                                withClash { exitIpSetAuto(payload) }
-                            }
-                            ExitIpDesign.Request.PatrolNow ->
-                                withClash { exitIpPatrolNow() }
-                            is ExitIpDesign.Request.SavePreset -> {
-                                val payload = exitIpJson.encodeToString(
-                                    ExitIpPresetInput.serializer(),
-                                    request.input
-                                )
-                                withClash { exitIpSavePreset(payload) }
-                            }
-                            is ExitIpDesign.Request.DeletePreset -> {
-                                val payload = exitIpJson.encodeToString(
-                                    ExitIpPresetDeleteRequest.serializer(),
-                                    ExitIpPresetDeleteRequest(id = request.id)
-                                )
-                                withClash { exitIpDeletePreset(payload) }
-                            }
-                            is ExitIpDesign.Request.Inspect -> {
-                                val payload = exitIpJson.encodeToString(
-                                    ExitIpInspectRequest.serializer(),
-                                    ExitIpInspectRequest(url = request.url, timeoutSeconds = request.timeoutSeconds)
-                                )
-                                withClash { exitIpInspectTarget(payload) }
+                                withClash { exitIpSetMode(payload) }
                             }
                             is ExitIpDesign.Request.SetTarget -> {
                                 val payload = exitIpJson.encodeToString(
@@ -166,9 +143,23 @@ class ExitIpActivity : BaseActivity<ExitIpDesign>() {
                                 )
                                 withClash { exitIpSetTarget(payload) }
                             }
+                            is ExitIpDesign.Request.SetEnabledHosts -> {
+                                val payload = exitIpJson.encodeToString(
+                                    ExitIpSetEnabledHostsRequest.serializer(),
+                                    ExitIpSetEnabledHostsRequest(hosts = request.hosts)
+                                )
+                                withClash { exitIpSetEnabledHosts(payload) }
+                            }
+                            ExitIpDesign.Request.PatrolNow ->
+                                withClash { exitIpPatrolNow() }
+                            ExitIpDesign.Request.OpenTargets -> {
+                                startActivity(ExitIpTargetsActivity::class.intent)
+                                null
+                            }
                         }
-                        val snapshot = design.applyResult(json)
-                        if (snapshot != null) busy = isBusySnapshot(snapshot)
+                        if (json != null) {
+                            trackSnapshot(design.applyResult(json))
+                        }
                     } catch (e: Exception) {
                         design.showExceptionToast(e)
                     }

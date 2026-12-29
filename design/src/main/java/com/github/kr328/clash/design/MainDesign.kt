@@ -2,6 +2,7 @@ package com.github.kr328.clash.design
 
 import android.content.Context
 import android.view.View
+import android.view.ViewGroup
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.core.view.isVisible
@@ -9,6 +10,7 @@ import com.github.kr328.clash.core.model.TunnelState
 import com.github.kr328.clash.core.util.trafficTotal
 import com.github.kr328.clash.design.databinding.DesignAboutBinding
 import com.github.kr328.clash.design.databinding.DesignMainBinding
+import com.github.kr328.clash.design.dialog.AppBottomSheetDialog
 import com.github.kr328.clash.design.ui.ToastDuration
 import com.github.kr328.clash.design.util.layoutInflater
 import com.github.kr328.clash.design.util.resolveThemedColor
@@ -20,192 +22,41 @@ import com.github.kr328.clash.service.exitip.EXIT_IP_HOME_STATE_NO_USABLE
 import com.github.kr328.clash.service.exitip.EXIT_IP_HOME_STATE_UNPINNED
 import com.github.kr328.clash.service.exitip.EXIT_IP_MODE_AUTO
 import com.github.kr328.clash.service.exitip.EXIT_IP_MODE_OFF
+import com.github.kr328.clash.service.exitip.ExitIpCandidatesView
 import com.github.kr328.clash.service.exitip.ExitIpHomeView
 import com.github.kr328.clash.service.exitip.ExitIpResult
 import com.github.kr328.clash.service.exitip.exitIpJson
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.switchmaterial.SwitchMaterial
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
-    enum class Request {
-        ToggleStatus,
-        OpenProxy,
-        OpenProfiles,
-        OpenProviders,
-        OpenLogs,
-        OpenSettings,
-        OpenHelp,
-        OpenAbout,
-        ExitIpQuickAction,
-        OpenExitIpDetails,
-        OpenExitIpSettings,
-    }
+    sealed class Request {
+        object ToggleStatus : Request()
+        object OpenProxy : Request()
+        object OpenProfiles : Request()
+        object OpenProviders : Request()
+        object OpenLogs : Request()
+        object OpenSettings : Request()
+        object OpenHelp : Request()
+        object OpenAbout : Request()
 
-    private val exitIpTimeFormat = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+        /** Open the Exit IP page ("Details" / "Turn on"). */
+        object OpenExitIpPage : Request()
 
-    private var lastExitIpHome: ExitIpHomeView? = null
+        /** Fetch the main selector group's node list for the node picker dialog. */
+        object ExitIpPickNode : Request()
+        data class ExitIpSelectNode(val group: String, val name: String) : Request()
 
-    /** Mode of the last rendered home-screen Exit IP card (auto -> quick action runs the patrol). */
-    val exitIpAutoMode: Boolean
-        get() = lastExitIpHome?.mode == EXIT_IP_MODE_AUTO
-
-    /** Decodes an ExitIpResult JSON (from exitIpHome / exitIpPatrolNow / exitIpScanAll) and renders the card. */
-    suspend fun applyExitIpHome(json: String): ExitIpHomeView? {
-        val result = try {
-            exitIpJson.decodeFromString<ExitIpResult>(json)
-        } catch (e: Exception) {
-            null
-        }
-        if (result == null) return lastExitIpHome
-        result.home?.let { setExitIpHome(it) }
-        if (!result.ok && result.error.isNotBlank()) {
-            showToast(result.error, ToastDuration.Short)
-        }
-        return lastExitIpHome
-    }
-
-    suspend fun setExitIpHome(home: ExitIpHomeView?) {
-        withContext(Dispatchers.Main) {
-            renderExitIpHome(home)
-        }
-    }
-
-    private fun exitIpStateLabel(state: String): String = context.getString(
-        when (state) {
-            EXIT_IP_HOME_STATE_ACTIVE -> R.string.exit_ip_home_state_active
-            EXIT_IP_HOME_STATE_INACTIVE -> R.string.exit_ip_home_state_inactive
-            EXIT_IP_HOME_STATE_NO_USABLE -> R.string.exit_ip_home_state_no_usable
-            EXIT_IP_HOME_STATE_UNPINNED -> R.string.exit_ip_home_state_unpinned
-            EXIT_IP_HOME_STATE_KERNEL_STOPPED -> R.string.exit_ip_home_state_kernel_stopped
-            else -> R.string.exit_ip_home_state_unverified
-        }
-    )
-
-    private fun renderExitIpHome(home: ExitIpHomeView?) {
-        lastExitIpHome = home
-        val visible = home != null && home.mode != EXIT_IP_MODE_OFF
-        binding.exitIpCard.isVisible = visible
-        if (!visible || home == null) return
-
-        val mode = home.mode
-        binding.exitIpMode.text = if (mode == EXIT_IP_MODE_AUTO) {
-            context.getString(R.string.exit_ip_home_mode_auto, home.intervalMinutes)
-        } else {
-            context.getString(R.string.exit_ip_home_mode_manual)
-        }
-
-        // ---- current node (main policy group's selection)
-        var nodeText = when {
-            home.currentNode.isEmpty() -> context.getString(R.string.exit_ip_home_node_none)
-            home.currentGroup.isNotEmpty() && home.currentGroup != home.currentNode ->
-                context.getString(R.string.exit_ip_home_node_value, home.currentGroup, home.currentNode)
-            else -> home.currentNode
-        }
-        if (home.currentAutoSelected) {
-            nodeText = nodeText + " · " + context.getString(R.string.exit_ip_home_node_auto_tag)
-        }
-        binding.exitIpNode.text = nodeText
-
-        // ---- current egress IP + badge + source / delay / last check
-        binding.exitIpEgress.text = home.egressIp.ifEmpty { "—" }
-        binding.exitIpEgressState.text = exitIpStateLabel(home.egressState)
-        val metaParts = ArrayList<String>()
-        if (home.egressState != EXIT_IP_HOME_STATE_KERNEL_STOPPED) {
-            metaParts.add(
-                context.getString(
-                    when (home.egressSource) {
-                        "auto" -> R.string.exit_ip_home_source_auto
-                        "manual" -> R.string.exit_ip_home_source_manual
-                        else -> R.string.exit_ip_home_source_none
-                    }
-                )
-            )
-            home.egressDelayMs?.let { metaParts.add(context.getString(R.string.exit_ip_home_meta_delay, it)) }
-            if (home.egressLastCheckAt > 0) {
-                metaParts.add(
-                    context.getString(
-                        R.string.exit_ip_home_meta_checked,
-                        exitIpTimeFormat.format(Date(home.egressLastCheckAt))
-                    )
-                )
-            }
-            if (home.egressLastError.isNotBlank()) metaParts.add(home.egressLastError.take(80))
-        }
-        binding.exitIpEgressMeta.text = metaParts.joinToString(" · ")
-        binding.exitIpEgressMeta.isVisible = metaParts.isNotEmpty()
-
-        // ---- patrol / scan summary line
-        val patrolParts = ArrayList<String>()
-        when {
-            home.scanning -> patrolParts.add(
-                context.getString(R.string.exit_ip_home_scanning, home.scanDone, home.scanTotal)
-            )
-            mode == EXIT_IP_MODE_AUTO -> {
-                if (home.patrolRunning) {
-                    patrolParts.add(context.getString(R.string.exit_ip_home_patrol_running_short))
-                }
-                val lastTime = if (home.lastRunAt > 0) exitIpTimeFormat.format(Date(home.lastRunAt))
-                else context.getString(R.string.exit_ip_patrol_never)
-                patrolParts.add(
-                    context.getString(R.string.exit_ip_patrol_last, lastTime, home.lastResult.take(80).ifBlank { "-" })
-                )
-                patrolParts.add(
-                    context.getString(
-                        R.string.exit_ip_patrol_next,
-                        if (home.nextRunAt > 0) exitIpTimeFormat.format(Date(home.nextRunAt))
-                        else context.getString(R.string.exit_ip_patrol_waiting)
-                    )
-                )
-            }
-            else -> patrolParts.add(
-                context.getString(R.string.exit_ip_home_target, home.autoTargetName.ifBlank { "-" })
-            )
-        }
-        binding.exitIpPatrol.text = patrolParts.joinToString("  ·  ")
-
-        // ---- enabled configs list
-        val items = home.items
-        binding.exitIpItemsTitle.isVisible = items.isNotEmpty()
-        binding.exitIpItemsTitle.text = context.getString(R.string.exit_ip_home_items_title, items.size)
-        binding.exitIpNoItems.isVisible = items.isEmpty()
-        binding.exitIpItemsContainer.removeAllViews()
-        for (item in items) {
-            val row = context.layoutInflater.inflate(R.layout.item_main_exit_ip_row, binding.exitIpItemsContainer, false)
-            row.findViewById<TextView>(R.id.exit_ip_row_title).text = context.getString(
-                R.string.exit_ip_home_item_title,
-                item.node.ifEmpty { "—" },
-                item.host.substringBefore('.')
-            )
-            val src = when (item.source) {
-                "auto" -> context.getString(R.string.exit_ip_home_source_auto)
-                "manual" -> context.getString(R.string.exit_ip_home_source_manual)
-                else -> ""
-            }
-            row.findViewById<TextView>(R.id.exit_ip_row_subtitle).text =
-                listOfNotNull(item.ip.ifEmpty { "—" }, src.ifEmpty { null }).joinToString(" · ")
-            row.findViewById<TextView>(R.id.exit_ip_row_state).text = exitIpStateLabel(item.state)
-            row.setOnClickListener { request(Request.OpenExitIpDetails) }
-            binding.exitIpItemsContainer.addView(row)
-        }
-
-        // ---- quick actions
-        val hasItems = items.isNotEmpty()
-        val busy = home.scanning || home.patrolRunning
-        binding.exitIpQuickButton.isVisible = hasItems
-        binding.exitIpQuickButton.isEnabled = hasItems && !busy
-        binding.exitIpQuickButton.text = context.getString(
-            if (mode == EXIT_IP_MODE_AUTO) R.string.exit_ip_auto_patrol_now else R.string.exit_ip_home_quick_scan
-        )
-        binding.exitIpQuickButton.setOnClickListener { request(Request.ExitIpQuickAction) }
-        binding.exitIpEnableButton.isVisible = !hasItems
-        binding.exitIpEnableButton.setOnClickListener { request(Request.OpenExitIpSettings) }
-        binding.exitIpConfigsButton.setOnClickListener { request(Request.OpenExitIpSettings) }
-        binding.exitIpDetailsButton.setOnClickListener { request(Request.OpenExitIpDetails) }
-        binding.exitIpCard.setOnClickListener { request(Request.OpenExitIpDetails) }
+        /** Show the "switch exit IP" bottom sheet. */
+        object ExitIpOpenSwitch : Request()
+        /** Fetch candidates of the current node's domain; rescan = start a fresh scan. */
+        data class ExitIpCandidates(val rescan: Boolean) : Request()
+        object ExitIpCancelScan : Request()
+        data class ExitIpPinCandidate(val host: String, val ip: String, val delayMs: Long?) : Request()
+        data class ExitIpSetAuto(val enabled: Boolean) : Request()
     }
 
     private val binding = DesignMainBinding
@@ -213,6 +64,222 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
 
     override val root: View
         get() = binding.root
+
+    private var lastExitIpHome: ExitIpHomeView? = null
+
+    private var switchSheet: AppBottomSheetDialog? = null
+    private var switchRoot: View? = null
+    private var switchScanning: Boolean = false
+    private var switchUpdatingAuto: Boolean = false
+
+    /** True while the "switch exit IP" sheet is open and its candidate scan is running. */
+    val exitIpSheetScanning: Boolean
+        get() = switchSheet?.isShowing == true && switchScanning
+
+    private fun decodeResult(json: String): ExitIpResult? =
+        try {
+            exitIpJson.decodeFromString<ExitIpResult>(json)
+        } catch (e: Exception) {
+            null
+        }
+
+    private fun shortHost(host: String): String = host.substringBefore('.')
+
+    // ---------------------------------------------------------------- exit IP quick area
+
+    suspend fun setExitIpHome(home: ExitIpHomeView?) {
+        withContext(Dispatchers.Main) {
+            renderExitIpHome(home)
+        }
+    }
+
+    /** Decodes any ExitIpResult: shows the short error toast and renders home / candidates when present. */
+    suspend fun applyExitIpResult(json: String): Boolean {
+        val result = decodeResult(json) ?: return false
+        result.home?.let { setExitIpHome(it) }
+        result.candidates?.let { renderExitIpCandidates(it) }
+        if (!result.ok) {
+            val error = result.error
+            if (error.isNotBlank()) {
+                showToast(error, ToastDuration.Short)
+                val root = switchRoot
+                if (root != null) {
+                    val status = root.findViewById<TextView>(R.id.switch_status)
+                    status.text = error
+                    status.isVisible = true
+                }
+            }
+            switchScanning = false
+            return false
+        }
+        return true
+    }
+
+    private fun homeStateColor(state: String): Int = when (state) {
+        EXIT_IP_HOME_STATE_ACTIVE -> 0xFF4CAF50.toInt()
+        EXIT_IP_HOME_STATE_INACTIVE -> 0xFFE53935.toInt()
+        EXIT_IP_HOME_STATE_NO_USABLE -> 0xFFFB8C00.toInt()
+        else -> 0xFF9E9E9E.toInt()
+    }
+
+    private fun homeStateLabel(state: String): String = context.getString(
+        when (state) {
+            EXIT_IP_HOME_STATE_ACTIVE -> R.string.exit_ip_home_state_active
+            EXIT_IP_HOME_STATE_INACTIVE -> R.string.exit_ip_home_state_inactive
+            EXIT_IP_HOME_STATE_NO_USABLE -> R.string.exit_ip_home_state_no_usable
+            EXIT_IP_HOME_STATE_KERNEL_STOPPED -> R.string.exit_ip_home_state_kernel_stopped
+            EXIT_IP_HOME_STATE_UNPINNED -> R.string.exit_ip_home_state_unpinned
+            else -> R.string.exit_ip_home_state_unverified
+        }
+    )
+
+    private fun probeStateLabel(state: String): String = context.getString(
+        when (state) {
+            "ok" -> R.string.exit_ip_state_ok
+            "banned" -> R.string.exit_ip_state_banned
+            "blocked" -> R.string.exit_ip_state_blocked
+            "timeout" -> R.string.exit_ip_state_timeout
+            "failed" -> R.string.exit_ip_state_failed
+            else -> R.string.exit_ip_state_pending
+        }
+    )
+
+    private fun renderExitIpHome(home: ExitIpHomeView?) {
+        lastExitIpHome = home
+        binding.exitIpCard.isVisible = home != null
+        if (home == null) return
+        val off = home.mode == EXIT_IP_MODE_OFF
+        binding.exitIpBody.isVisible = !off
+        binding.exitIpOffRow.isVisible = off
+        if (off) return
+
+        binding.exitIpMode.text = context.getString(
+            if (home.mode == EXIT_IP_MODE_AUTO) R.string.exit_ip_mode_auto else R.string.exit_ip_mode_manual
+        )
+        binding.exitIpNode.text = home.currentNode.ifEmpty { "—" }
+        binding.exitIpEgress.text = home.egressIp.ifEmpty { "—" }
+        binding.exitIpState.text = homeStateLabel(home.egressState)
+        binding.exitIpDot.setTextColor(homeStateColor(home.egressState))
+        binding.exitIpSwitchButton.setOnClickListener { request(Request.ExitIpOpenSwitch) }
+    }
+
+    // ---------------------------------------------------------------- node picker dialog
+
+    suspend fun renderExitIpNodePicker(json: String) {
+        val result = decodeResult(json) ?: return
+        if (!result.ok) {
+            if (result.error.isNotBlank()) showToast(result.error, ToastDuration.Short)
+            return
+        }
+        val picker = result.nodePicker ?: return
+        if (picker.nodes.isEmpty()) return
+        withContext(Dispatchers.Main) {
+            val checked = picker.nodes.indexOf(picker.current)
+            MaterialAlertDialogBuilder(context)
+                .setTitle(R.string.exit_ip_pick_node)
+                .setSingleChoiceItems(picker.nodes.toTypedArray(), checked) { dialog, which ->
+                    dialog.dismiss()
+                    request(Request.ExitIpSelectNode(picker.group, picker.nodes[which]))
+                }
+                .setNegativeButton(R.string.exit_ip_cancel, null)
+                .show()
+        }
+    }
+
+    // ---------------------------------------------------------------- "switch exit IP" sheet
+
+    suspend fun showExitIpSwitchSheet() {
+        withContext(Dispatchers.Main) {
+            dismissExitIpSwitchSheet()
+            val dialog = AppBottomSheetDialog(context)
+            val view = context.layoutInflater.inflate(R.layout.dialog_exit_ip_switch, null)
+            dialog.setContentView(view)
+            switchSheet = dialog
+            switchRoot = view
+            switchScanning = false
+            view.findViewById<View>(R.id.switch_rescan).setOnClickListener {
+                request(Request.ExitIpCandidates(rescan = true))
+            }
+            view.findViewById<View>(R.id.switch_cancel).setOnClickListener {
+                request(Request.ExitIpCancelScan)
+            }
+            view.findViewById<SwitchMaterial>(R.id.switch_auto).setOnCheckedChangeListener { _, checked ->
+                if (!switchUpdatingAuto) request(Request.ExitIpSetAuto(checked))
+            }
+            dialog.setOnDismissListener {
+                switchSheet = null
+                switchRoot = null
+                switchScanning = false
+            }
+            // Show immediately with a short "scanning" placeholder; the candidates request fills it.
+            view.findViewById<TextView>(R.id.switch_status).apply {
+                text = context.getString(R.string.exit_ip_switch_scanning, 0, 0)
+                isVisible = true
+            }
+            view.findViewById<TextView>(R.id.switch_host).text = shortHost(lastExitIpHome?.currentNodeHost.orEmpty())
+            dialog.show()
+        }
+        request(Request.ExitIpCandidates(rescan = false))
+    }
+
+    fun dismissExitIpSwitchSheet() {
+        val dialog = switchSheet
+        switchSheet = null
+        switchRoot = null
+        switchScanning = false
+        try {
+            dialog?.dismiss()
+        } catch (e: Exception) {
+            // ignore
+        }
+    }
+
+    suspend fun renderExitIpCandidates(view: ExitIpCandidatesView) {
+        withContext(Dispatchers.Main) {
+            val root = switchRoot ?: return@withContext
+            switchScanning = view.scanning
+            root.findViewById<TextView>(R.id.switch_host).text = shortHost(view.host)
+            val status = root.findViewById<TextView>(R.id.switch_status)
+            val list = root.findViewById<ViewGroup>(R.id.switch_list)
+            val cancel = root.findViewById<View>(R.id.switch_cancel)
+            val rescan = root.findViewById<View>(R.id.switch_rescan)
+            rescan.isEnabled = !view.scanning
+            cancel.isVisible = view.scanning
+            val auto = root.findViewById<SwitchMaterial>(R.id.switch_auto)
+            switchUpdatingAuto = true
+            auto.isChecked = view.mode == EXIT_IP_MODE_AUTO
+            switchUpdatingAuto = false
+
+            list.removeAllViews()
+            if (!view.scanning && view.ready) {
+                for (item in view.candidates) {
+                    val row = context.layoutInflater.inflate(R.layout.item_exit_ip_candidate, list, false)
+                    row.findViewById<TextView>(R.id.candidate_ip).text = item.ip
+                    val meta = ArrayList<String>()
+                    item.delayMs?.let { meta.add(context.getString(R.string.exit_ip_delay_ms, it)) }
+                    if (item.state.isNotEmpty()) meta.add(probeStateLabel(item.state))
+                    row.findViewById<TextView>(R.id.candidate_meta).text = meta.joinToString(" · ")
+                    row.findViewById<TextView>(R.id.candidate_check).text = if (item.pinned) "✓" else ""
+                    row.setOnClickListener {
+                        if (!item.pinned) {
+                            request(Request.ExitIpPinCandidate(view.host, item.ip, item.delayMs))
+                        }
+                    }
+                    list.addView(row)
+                }
+            }
+            val statusText = when {
+                view.scanning -> context.getString(R.string.exit_ip_switch_scanning, view.done, view.total)
+                view.error.isNotBlank() -> view.error
+                view.ready && view.candidates.isEmpty() -> context.getString(R.string.exit_ip_switch_no_candidates)
+                else -> ""
+            }
+            status.text = statusText
+            status.isVisible = statusText.isNotEmpty()
+        }
+    }
+
+    // ---------------------------------------------------------------- main screen cards
 
     suspend fun setProfileName(name: String?) {
         withContext(Dispatchers.Main) {
@@ -261,11 +328,26 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
         }
     }
 
+    // ---------------------------------------------------------------- layout onClick helpers
+
+    fun toggleStatus() = request(Request.ToggleStatus)
+    fun openProxy() = request(Request.OpenProxy)
+    fun openProfiles() = request(Request.OpenProfiles)
+    fun openProviders() = request(Request.OpenProviders)
+    fun openLogs() = request(Request.OpenLogs)
+    fun openSettings() = request(Request.OpenSettings)
+    fun openHelp() = request(Request.OpenHelp)
+    fun openAbout() = request(Request.OpenAbout)
+
     init {
         binding.self = this
 
         binding.colorClashStarted = context.resolveThemedColor(com.google.android.material.R.attr.colorPrimary)
         binding.colorClashStopped = context.resolveThemedColor(R.attr.colorClashStopped)
+
+        binding.exitIpNodeRow.setOnClickListener { request(Request.ExitIpPickNode) }
+        binding.exitIpDetails.setOnClickListener { request(Request.OpenExitIpPage) }
+        binding.exitIpTurnOn.setOnClickListener { request(Request.OpenExitIpPage) }
     }
 
     fun request(request: Request) {
