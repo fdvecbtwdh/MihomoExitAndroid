@@ -962,6 +962,8 @@ Release 的 `latest-android.json` 解码 + versionCode 比较正常；启动 VPN
   - 【次要】底部弹层/节点对话框未随 Activity 销毁关闭（旋转/重建会 WindowLeaked）→ `Design.onDestroy()` 钩子 + `BaseActivity.onDestroy` 调用，`MainDesign.onDestroy` 关闭弹层与节点对话框；节点对话框保存引用并在 dismiss 清理。
   - 【次要】`ExitIpActivity` 轮询从 500 ms ticker 降为 1000 ms（busy 每 2 s 才刷新）→ 恢复 `ticker(500)`（扫描/巡检中 1 s，自动模式 3 s）。
 
+- CI release：`db314013` → run `52454796953`（#22）→ `android-v2.11.39-build.22`（`versionCode 211061`；审查修复前的构建，已被 #23 取代）；`bfea5aa6` → run `52458147041`（#23）→ `android-v2.11.39-build.23`（`versionCode 211062`、APK 131,954,899 B、sha256 `6fd43c39…ac810a`，`apksigner` v1/v2/v3=true + 证书 `36c772b8…3c58cb`、`aapt2` `versionName 2.11.39-build.23.Alpha`、无 `application-debuggable`）。AVD 上 `adb install -r -d` 覆盖 debug build.302（数据保留）：首页 `Manual / 🇲🇾马来-A(通用) / 47.129.240.10 OK`（VPN 停时 `— Unverified`）；`Choose node` 对话框渲染 10 节点；`SWITCH` 自动扫描 → 候选 `47.129.240.10 1003 ms · OK`、`54.179.113.230 1487 ms · OK`、`48.198.72.225 1495 ms · OK ✓`、`85.211.252.211 1533 ms · OK` → 点第一行固定 `47.129.240.10`、弹层关闭、首页 `47.129.240.10 OK`；`DETAILS` → Exit IP 页 `Mode Manual / Node 🇲🇾马来-A(通用) / Target Generic / TARGETS & PRESETS / SCAN` + 结果表与 `OK 4 · …` 正常。随后 `am force-stop`、`adb shell sync`、`adb emu kill`，宿主无 18080 监听。
+
 ## 已知限制
 
 - **扫描会短暂重载内核**：Android 端内核是进程内 `.so`，没有独立临时内核进程，扫描时临时把克隆节点 + mixed listeners 加进
@@ -1050,26 +1052,28 @@ Release 的 `latest-android.json` 解码 + versionCode 比较正常；启动 VPN
   - Exit IP 页 Node 下拉的 `All` = 扫描启用的域名并自动固定最低延迟（合并了原「扫描全部启用域名」入口）；不再提供「扫描全部节点（含未启用）」的一次性入口。
   - 目标与预设子页的 `Follow redirects` / `Cloudflare check` 开关、Target 下拉里的 E-Hentai / hanime1.me 项在本轮 E2E 未逐项点选（逻辑未改，沿用上轮实现）；release 变体只做安装冒烟，未重跑全量 E2E。
 
-## 收尾 / UAT 交接信息（2026-12-28，第三阶段 UI 重构后）
+## 收尾 / UAT 交接信息（2026-12-29，第四阶段 UI 后）
 
 - 当前正式发布物：GitHub Release 的 release 变体 APK（fork 签名 v1+v2+v3、非 debuggable、R8）：
   `mihomoexit-android-2.11.39-build.<run>.Alpha.apk` 与 `….apk.sha256`、`latest-android.json`（`variant: release`、
-  `debuggable: false`、`signature: v1=v2=v3=true`）。第三阶段收尾版本 **`android-v2.11.39-build.20`**（`versionCode 211059`、
-  APK 131,974,192 B、sha256 `cce1c7c3…f60662`）；其后仅文档提交触发的 build.21 应用行为相同，最新版本以 `releases/latest` 为准。
+  `debuggable: false`、`signature: v1=v2=v3=true`）。第四阶段收尾版本 **`android-v2.11.39-build.23`**（`versionCode 211062`、
+  APK 131,954,899 B、sha256 `6fd43c398807b309f61c0c4cdf79e0b91a793ca975698557126436e660ac810a`；提交 `bfea5aa6`，CI run `52458147041`）；
+  build.22（`db314013`）为独立审查修复前的构建；其后仅文档提交触发的 build.24 应用行为同 build.23，最新版本以 `releases/latest` 为准。
   旧的 fork 签名包（versionCode 更低）可直接覆盖升级（应用内更新或 `adb install -r`，数据保留）；上游 debug 签名的旧包必须先卸载。
-- 本次（2026-12-28）验证用 APK 与 E2E 资产（系统临时目录，未入库）：
-  - `C:\Users\gusiy\AppData\Local\Temp\opencode\rel-e2e\`：CI release APK（`mihomoexit-android-2.11.39-build.{13,14,16,17,20}.Alpha.apk`）、
+- 本次（2026-12-29）验证用 APK 与 E2E 资产（系统临时目录，未入库）：
+  - `C:\Users\gusiy\AppData\Local\Temp\opencode\rel-e2e\`：CI release APK（`mihomoexit-android-2.11.39-build.{13,14,16,17,20,23}.Alpha.apk`）、
     本地 debug `...build.100-debug.apk`、本地 release 101/102/103、`serve4.py`、`trimmed2.yaml`、`latest-android.json`。
-  - `D:\Code\MihomoExitAndroid\app\build\outputs\apk\alpha\debug\mihomoexit-2.11.39-build.{200,201,202,203,204}-alpha-x86_64-debug.apk`
-    （本轮 debug E2E 构建）。
-  - `C:\Users\gusiy\tools\{ui.py,uiraw.py,uiclick.py,stage3_doc.md,...}`：uiautomator dump 解析/clickable 提取/文档草稿。
-- 模拟器 AVD `test35`（Android 15 x86_64，未改动/未删除）：收尾时装的是 **CI Release build.20**（`2.11.39-build.20.Alpha`，
-  `versionCode=211059`，release 变体、fork 签名；`adb install -r -d` 覆盖本地 debug 构建，数据保留），已授予「允许安装未知应用」；
+  - `D:\Code\MihomoExitAndroid\app\build\outputs\apk\alpha\debug\mihomoexit-2.11.39-build.{300,301,302}-alpha-x86_64-debug.apk`
+    （第四阶段 debug E2E 构建）。
+  - `C:\Users\gusiy\tools\{ui.py,uiraw.py,uiclick.py,uichecks.py,uistate.py,check_strings.py,stage4_doc.md,...}`：uiautomator dump 解析 / 控件 enabled 提取 / 文案一致性检查 / 文档草稿。
+- 模拟器 AVD `test35`（Android 15 x86_64，未改动/未删除）：收尾时装的是 **CI Release build.23**（`2.11.39-build.23.Alpha`，
+  `versionCode=211062`，release 变体、fork 签名；`adb install -r -d` 覆盖本地 debug build.302，数据保留），已授予「允许安装未知应用」；
   订阅 `mihomoexit-e2e` 处于 Active；`files/clash/exit-ip-pins.json` 为 v3：`mode: "manual"`、`enabledHosts` = hkv6c、usa 两个域名、
-  `target: generic`、`auto.enabled=false`；7 条 pin（hkv6c→48.198.72.225、usa→20.230.246.46、hk→20.187.105.98、
-  jp→20.243.69.220、sg→4.193.126.248、kr→3.34.99.168、jpa→54.199.162.196；后 5 条未启用：保留但不应用、不巡检、不显示在首页）；
-  `files/clash/exit-ip-presets.json` 为空；`files/updates/` 为空；`🚀 节点选择` 在 DB 里选中 `🇺🇸美国-A(通用)`（切节点 E2E 留下的）；
+  `target: generic`、`intervalMinutes: 2`、`auto.enabled=false`；7 条 pin（hkv6c→47.129.240.10（手动固定，本轮弹层 E2E 最新）、usa→20.230.246.46、
+  hk→20.187.105.98、jp→20.243.69.220、sg→4.193.126.248、kr→3.34.99.168、jpa→54.199.162.196；后 5 条未启用：保留但不应用、不巡检、
+  不显示在首页快捷区）；`files/clash/exit-ip-presets.json` 为空（E2E 创建的 ipify 预设已删除）；`🚀 节点选择` 选中 `🇲🇾马来-A(通用)`；
   VPN 已停（`am force-stop` 后 Stopped，无残留进程）；AVD 已 `adb shell sync` + `adb emu kill` 关机（数据分区保留）。
+  （release 变体不可 `run-as`；以上数据状态来自 build.301/302 debug 的 `run-as` 读取 + release build.23 界面核对。）
 - 可安装 APK：直接取 GitHub Release 的 `mihomoexit-android-2.11.39-build.<run>.Alpha.apk`（4 ABI universal，约 132 MB）；
   或本地构建 `--no-daemon :app:assembleAlphaRelease -PbuildNumber=<n> -x downloadGeoFiles`（约 16–21 分钟，`TMP/TEMP/GOCACHE` 放空间
   足够的盘）；debug 变体 `:app:assembleAlphaDebug -PbuildNumber=<n> -x downloadGeoFiles`。
@@ -1084,3 +1088,4 @@ Release 的 `latest-android.json` 解码 + versionCode 比较正常；启动 VPN
 - 注意：不同启动方式下 `BaseActivity` 的 insets 会让页面整体上下偏移约 70px（按钮坐标不固定），UAT 请按实际界面位置点击；
   `uiautomator dump` 给出的按钮若落在顶部工具栏区域（约 y < 250）或底部手势区（约 y > 2300）会被挡住/误触发返回，先把页面滚到
   按钮位于屏幕中部再点；代理页（Proxy）的节点卡片是自绘 View（dump 里没有文字），点击 `clickable=true` 的 View 中心即可切节点。
+  首页 Exit IP 卡片的 Node 行/`SWITCH` 按钮随上式位置偏移；`SWITCH` 弹层在扫描态与列表态高度不同（按钮行固定在底部 ~2032-2164）。
