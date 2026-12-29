@@ -724,7 +724,13 @@ fun buildExitIpNodePicker(
     groups: List<ExitIpGroupView>,
     preferredGroup: String = EXIT_IP_PREFERRED_GROUP,
 ): ExitIpNodePicker {
-    val group = groups.firstOrNull { it.name == preferredGroup && it.members.isNotEmpty() }
+    val home = resolveExitIpHomeNode(nodes, groups, preferredGroup)
+    val preferred = groups.firstOrNull { it.name == preferredGroup && it.members.isNotEmpty() }
+    // When the main group only holds nested groups (no direct node members) the resolved current
+    // node lives in another group; pick that group so the dialog can check `current` and patch it.
+    val group = preferred?.takeIf { home.node.isEmpty() || home.node in it.members }
+        ?: groups.firstOrNull { home.node.isNotEmpty() && home.node in it.members }
+        ?: preferred
         ?: groups.firstOrNull { isSelectorGroupType(it.type) && it.members.isNotEmpty() }
         ?: groups.firstOrNull { it.members.isNotEmpty() }
         ?: return ExitIpNodePicker()
@@ -750,6 +756,12 @@ fun buildExitIpNodePicker(
  */
 fun buildExitIpCandidates(job: ExitIpJob?, pinnedIp: String): List<ExitIpCandidateView> {
     if (job == null) return emptyList()
+    if (job.cancelled) {
+        // A cancelled scan keeps a partial pool / results; only the already-pinned IP stays offered
+        // (unprobed candidates must never be presented as pinnable).
+        return if (pinnedIp.isEmpty()) emptyList()
+        else listOf(ExitIpCandidateView(ip = pinnedIp, state = "", pinned = true, usable = false))
+    }
     val out = ArrayList<ExitIpCandidateView>()
     val seen = HashSet<String>()
     for (ip in job.pool) {

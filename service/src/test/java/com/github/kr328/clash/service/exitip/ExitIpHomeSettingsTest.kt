@@ -417,4 +417,31 @@ class ExitIpHomeSettingsTest {
         assertFalse(rows[0].usable)
         assertFalse(rows[0].pinned)
     }
+
+    @Test
+    fun cancelledJobOffersOnlyPinnedRow() {
+        // Cancelled scans keep a partial pool/results; unprobed candidates must not be offered as pinnable.
+        val cancelled = ExitIpJob(
+            state = "done", cancelled = true, node = "n", host = "h.example.com",
+            pool = listOf("1.1.1.1", "2.2.2.2"), results = mapOf("1.1.1.1" to okResult(100)), total = 2, done = 1,
+        )
+        val rows = buildExitIpCandidates(cancelled, pinnedIp = "9.9.9.9")
+        assertEquals(listOf("9.9.9.9"), rows.map { it.ip })
+        assertTrue(rows[0].pinned)
+        assertFalse(rows[0].usable)
+        assertEquals(emptyList<ExitIpCandidateView>(), buildExitIpCandidates(cancelled, pinnedIp = ""))
+    }
+
+    @Test
+    fun nodePickerUsesResolvedNodeGroupWhenMainGroupOnlyHasNestedGroups() {
+        // Main group holds no direct proxy members (only nested groups), so its filtered members are empty.
+        val nested = listOf(
+            ExitIpGroupView(name = "🚀 节点选择", type = "select", now = "♻️ 自动选择", members = emptyList()),
+            ExitIpGroupView(name = "♻️ 自动选择", type = "url-test", now = "🇯🇵日本-A", members = nodes.map { it.name }),
+        )
+        val picker = buildExitIpNodePicker(nodes, nested)
+        assertEquals("♻️ 自动选择", picker.group)
+        assertEquals("🇯🇵日本-A", picker.current)
+        assertEquals(nodes.map { it.name }, picker.nodes)
+    }
 }

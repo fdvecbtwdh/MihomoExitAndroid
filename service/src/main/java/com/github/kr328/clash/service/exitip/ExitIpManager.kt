@@ -690,9 +690,13 @@ class ExitIpManager(private val context: Context, private val scope: CoroutineSc
         if (node.host.isEmpty()) {
             throw IllegalArgumentException("该节点无出口池")
         }
+        val store = pinsStore.loadStore()
+        if (normalizeExitIpMode(store.mode) == EXIT_IP_MODE_OFF) {
+            throw IllegalStateException("出口 IP 已关闭")
+        }
         // Explicit request target > global target (default Generic: status + CF rules).
         val target = normalizeExitIpTarget(
-            request.target ?: exitIpTargetToInput(globalExitIpTarget(pinsStore.loadStore()))
+            request.target ?: exitIpTargetToInput(globalExitIpTarget(store))
         )
         val timeoutMs = clampExitIpTimeout(request.timeoutSeconds) * 1000
         val workers = clampExitIpWorkers(request.workers)

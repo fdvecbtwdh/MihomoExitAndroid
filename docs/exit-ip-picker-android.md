@@ -942,9 +942,9 @@ Release 的 `latest-android.json` 解码 + versionCode 比较正常；启动 VPN
 - 删除的旧文案/控件：`Scanning briefly reloads the core configuration…`、节点域名说明、目标说明、结果按节点提示、`No results yet. Choose a node and tap…`、`Mode: … · change it in Settings → Exit IP`、`Enable in settings`、`Auto mode off. Enable it…` 等长句；`IClashManager` 原 IPC 全部保留（v3 存储/迁移、自动巡检/切换、手动固定、预设、快捷生成、更新等逻辑未变），新增 `exitIpNodePicker` / `exitIpCandidates`。
 - 管理器内部：`scan()` 拆出 `beginScan()`（单节点扫描与候选扫描复用）；**单节点扫描未带 target 时使用全局 target**（不再退到 E-Hentai）；错误消息缩短（`正在扫描或巡检`、`没有可用配置`、`读取配置失败`、`找不到节点`、`该节点无出口池`、`无出口 IP`、`先启用域名`、`出口 IP 已关闭`、`自动未开启`、`正在巡检`、`正在扫描`、`URL 无效`、`重载失败`、`探测端口未就绪`）。
 
-### 验证记录（2026-12-29，Windows + AVD test35，debug build.300 / 301）
-- 单测：`.\gradlew.bat --console=plain :service:testAlphaDebugUnitTest :app:testAlphaDebugUnitTest` → BUILD SUCCESSFUL，**107/107**（service 97 = 上轮 92 + 新增 5：`buildExitIpNodePicker` 主组/嵌套/兜底/空；`buildExitIpCandidates` 排序/固定项兜底/空 job/egress 不一致不算可用；app 10）。
-- 构建：`.\gradlew.bat --console=plain :app:assembleAlphaDebug "-PbuildNumber=300" -x downloadGeoFiles`（→ 301 修复后重建）→ BUILD SUCCESSFUL（x86_64，62.3 MB）。
+### 验证记录（2026-12-29，Windows + AVD test35，debug build.300 / 301 / 302）
+- 单测：`.\gradlew.bat --console=plain :service:testAlphaDebugUnitTest :app:testAlphaDebugUnitTest` → BUILD SUCCESSFUL，**109/109**（service 99 = 上轮 92 + 新增 7：`buildExitIpNodePicker` 主组/嵌套/兜底/空 + 主组只含嵌套组时改用解析节点所在组；`buildExitIpCandidates` 排序/固定项兜底/空 job/egress 不一致不算可用 + 取消的 job 只保留已固定行；app 10）。
+- 构建：`.\gradlew.bat --console=plain :app:assembleAlphaDebug "-PbuildNumber=300" -x downloadGeoFiles`（→ 301 修复后重建；302 审查修复后重建）→ BUILD SUCCESSFUL（x86_64，62.3 MB）。
 - 首页卡片：VPN 停时 `Exit IP / Manual / DETAILS`、`Node 🇲🇾马来-A(通用) ›`、`Exit IP ● — Unverified`；启动 VPN 后 `● 20.230.246.46 OK`（🇺🇸美国-A）；切回 🇲🇾马来-A 后 `48.198.72.225 OK`。
 - 节点切换：点 Node 行 → `Choose node` 对话框（10 个节点，当前项打勾）；点 `🇲🇾马来-A(通用)` 后立即生效（logcat `match Match using 🚀 节点选择[🇲🇾马来-A(通用)]`），首页节点/出口 IP 刷新。
 - 切换弹层（首次无缓存）：点 `SWITCH` → `Switch exit IP / hkv6c / Scanning 0/0…` 自动扫描 → 候选按延迟排序（`85.211.255.50 2210 ms · OK`、`47.129.240.10 2218 ms · OK`、`48.198.72.225 2284 ms · OK ✓`、`85.211.252.211 3744 ms · OK`）；点一行 → `pinned hkv6c… -> 85.211.255.50`、弹层关闭、首页 `85.211.255.50 OK`；再次打开立即显示缓存且 `✓` 落到新固定行；`RESCAN` → `Scanning 0/4…` + `CANCEL`（中途取消后仅显示已固定行）→ 完成后候选更新；弹层 `Auto` 开关 on/off → `settings updated: mode=auto/manual`。
@@ -955,6 +955,12 @@ Release 的 `latest-android.json` 解码 + versionCode 比较正常；启动 VPN
 - 目标与预设子页：`TARGETS & PRESETS` → Quick preset 输入 `https://api.ipify.org?format=json` → `FETCH` → `HTTP 200 · - · 1336 ms · proxy / OK`，表单预填 `ipify`；`SAVE` → `exit-ip-presets.json` 出现 `ipify`、Preset 下拉变 `ipify`；回 Exit IP 页 Target 下拉出现 `ipify`，选中 → `target=ipify`，切回 Generic；再进子页选 `ipify` → `DELETE` → presets 清空、下拉回 `New`、DELETE 隐藏。
 - 回归：Settings → Exit IP 打开合并页（旧配置页已删除）；大连接卡片启停 / Proxy / Profile / Logs / About 未改；首页卡片仅在取得 home 数据后显示、内核未运行时不发网。
 - 期间发现并修复（`build.301`）：单节点 SCAN 请求未带 target 时误用 E-Hentai（应为全局 target Generic；该次测试观察到 4 次 e-hentai 探测，修复后仅 `api.ipify.org`）；Exit IP 页 Node 默认成了 `All`（应为默认节点 `defaultNode`）。
+- 独立审查（reviewer，`db314013`）：无阻塞问题；1 重要 + 4 次要，全部修复并重建为 `build.302`（提交见下）：
+  - 【重要】取消的扫描 `job.cancelled=true` 仍带部分 pool/results，`buildExitIpCandidates` 曾把所有未探测候选（`pending`）列出且弹层任意行可点 → 可把未校验 IP 写成固定。修复：取消的 job 只返回已固定行；弹层仅 `usable && !pinned` 的行可点（其余半透明、点击无效）。E2E（build.302）：`RESCAN` → `Scanning 0/0…` 时点 `CANCEL` → 弹层只剩已固定行 `48.198.72.225 ✓`，关闭再开仍为缓存（不自动重扫）。
+  - 【次要】`beginScan` 缺 `mode=off` 守卫、Exit IP 页结果行 `PIN` 在 Off 时仍可点 → 加守卫（`出口 IP 已关闭`）与 `snapshot.mode != OFF` 条件。E2E（build.302）：Mode→Off 后 `SCAN` 与结果行 `PIN` 均 `enabled=false`，切回 Manual 首页卡片恢复 `48.198.72.225 OK`。
+  - 【次要】主策略组只有嵌套组（无直接节点成员）时节点对话框选错组且当前项不勾选 → `buildExitIpNodePicker` 改用解析出 `current` 节点所在的组（新增纯函数测试）。
+  - 【次要】底部弹层/节点对话框未随 Activity 销毁关闭（旋转/重建会 WindowLeaked）→ `Design.onDestroy()` 钩子 + `BaseActivity.onDestroy` 调用，`MainDesign.onDestroy` 关闭弹层与节点对话框；节点对话框保存引用并在 dismiss 清理。
+  - 【次要】`ExitIpActivity` 轮询从 500 ms ticker 降为 1000 ms（busy 每 2 s 才刷新）→ 恢复 `ticker(500)`（扫描/巡检中 1 s，自动模式 3 s）。
 
 ## 已知限制
 

@@ -440,7 +440,8 @@ class ExitIpDesign(context: Context) : Design<ExitIpDesign.Request>(context) {
                     pinButton.isEnabled = false
                 } else {
                     pinButton.setText(R.string.exit_ip_pin)
-                    pinButton.isEnabled = !isIpJobRunning() && job.host.isNotEmpty()
+                    pinButton.isEnabled = !isIpJobRunning() && job.host.isNotEmpty() &&
+                        snapshot.mode != EXIT_IP_MODE_OFF
                     pinButton.setOnClickListener {
                         if (job.host.isNotEmpty()) {
                             requests.trySend(Request.Pin(job.host, ip, job.target.toTargetInput(), result.delayMs))

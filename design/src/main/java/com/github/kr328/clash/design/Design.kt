@@ -19,6 +19,9 @@ abstract class Design<R>(val context: Context) :
     val surface = Surface()
     val requests: Channel<R> = Channel(Channel.UNLIMITED)
 
+    /** Called from the host Activity's onDestroy so designs can dismiss dialogs they own. */
+    open fun onDestroy() {}
+
     suspend fun showToast(
         resId: Int,
         duration: ToastDuration,

@@ -47,7 +47,7 @@ class ExitIpActivity : BaseActivity<ExitIpDesign>() {
 
         setContentDesign(design)
 
-        val tick = ticker(1000)
+        val tick = ticker(500)
         var tickCount = 0L
 
         refresh(design)
@@ -71,7 +71,7 @@ class ExitIpActivity : BaseActivity<ExitIpDesign>() {
                     // timer-driven patrol results show up without any interaction.
                     if (busy && tickCount % 2 == 0L) {
                         refresh(design)
-                    } else if (autoMode && tickCount % 3 == 0L) {
+                    } else if (autoMode && tickCount % 6 == 0L) {
                         refresh(design)
                     }
                 }

@@ -115,6 +115,11 @@ abstract class BaseActivity<D : Design<*>> : AppCompatActivity(),
     }
 
     override fun onDestroy() {
+        try {
+            design?.onDestroy()
+        } catch (e: Exception) {
+            // best effort: never block Activity teardown
+        }
         design?.cancel()
         cancel()
         super.onDestroy()

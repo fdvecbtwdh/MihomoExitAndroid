@@ -71,6 +71,7 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
     private var switchRoot: View? = null
     private var switchScanning: Boolean = false
     private var switchUpdatingAuto: Boolean = false
+    private var nodeDialog: AlertDialog? = null
 
     /** True while the "switch exit IP" sheet is open and its candidate scan is running. */
     val exitIpSheetScanning: Boolean
@@ -174,15 +175,22 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
         val picker = result.nodePicker ?: return
         if (picker.nodes.isEmpty()) return
         withContext(Dispatchers.Main) {
+            try {
+                nodeDialog?.dismiss()
+            } catch (e: Exception) {
+                // ignore
+            }
             val checked = picker.nodes.indexOf(picker.current)
-            MaterialAlertDialogBuilder(context)
+            val dialog = MaterialAlertDialogBuilder(context)
                 .setTitle(R.string.exit_ip_pick_node)
-                .setSingleChoiceItems(picker.nodes.toTypedArray(), checked) { dialog, which ->
-                    dialog.dismiss()
+                .setSingleChoiceItems(picker.nodes.toTypedArray(), checked) { d, which ->
+                    d.dismiss()
                     request(Request.ExitIpSelectNode(picker.group, picker.nodes[which]))
                 }
                 .setNegativeButton(R.string.exit_ip_cancel, null)
                 .show()
+            nodeDialog = dialog
+            dialog.setOnDismissListener { if (nodeDialog === dialog) nodeDialog = null }
         }
     }
 
@@ -260,8 +268,11 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
                     if (item.state.isNotEmpty()) meta.add(probeStateLabel(item.state))
                     row.findViewById<TextView>(R.id.candidate_meta).text = meta.joinToString(" · ")
                     row.findViewById<TextView>(R.id.candidate_check).text = if (item.pinned) "✓" else ""
+                    // Only usable (verified ok + matching egress) unpinned candidates are selectable.
+                    val selectable = !item.pinned && item.usable
+                    row.alpha = if (item.pinned || item.usable) 1f else 0.5f
                     row.setOnClickListener {
-                        if (!item.pinned) {
+                        if (selectable) {
                             request(Request.ExitIpPinCandidate(view.host, item.ip, item.delayMs))
                         }
                     }
@@ -352,5 +363,16 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
 
     fun request(request: Request) {
         requests.trySend(request)
+    }
+
+    override fun onDestroy() {
+        dismissExitIpSwitchSheet()
+        val dialog = nodeDialog
+        nodeDialog = null
+        try {
+            dialog?.dismiss()
+        } catch (e: Exception) {
+            // ignore
+        }
     }
 }
